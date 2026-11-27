@@ -65,9 +65,11 @@ async function listEvaluators(eventId, payload) {
 async function inviteEvaluator(eventId, payload, createdById) {
   const event = await prisma.event.findUnique({
     where: { id: eventId },
-    select: { id: true, title: true, description: true, shortDescription: true, mode: true, startDate: true, endDate: true, venue: true },
+    select: { id: true, title: true, description: true, shortDescription: true, mode: true, startDate: true, endDate: true, venue: true, status: true },
   });
   if (!event) throw httpError(404, 'Event not found.');
+  if (event.status === 'CANCELLED') throw httpError(409, 'Evaluator invitations cannot be created for a cancelled event.');
+  if (event.status === 'COMPLETED') throw httpError(409, 'Evaluator invitations cannot be created for a completed event.');
 
   const existing = await prisma.eventEvaluatorInvitation.findFirst({
     where: { eventId, email: payload.email, status: 'PENDING', expiresAt: { gt: new Date() } },
@@ -158,7 +160,6 @@ async function deliverInvitation(invitation, event, secret) {
 
   return {
     invitation: updated,
-    invitationSecret: secret,
     copyableLink: `/evaluator/invitations/${secret}`,
     emailDelivered: delivered,
   };
