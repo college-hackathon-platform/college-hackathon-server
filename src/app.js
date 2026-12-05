@@ -9,8 +9,10 @@ const facultyRoutes = require('./modules/faculty/faculty.routes');
 const studentRoutes = require('./modules/student/student.routes');
 const teamRoutes = require('./modules/team/team.routes');
 const registrationRoutes = require('./modules/registration/registration.routes');
+const evaluatorRoutes = require('./modules/evaluator/evaluator.routes');
 const errorHandler = require('./middleware/errorHandler');
 const evaluatorService = require('./modules/admin/evaluatorManagement.service');
+const assessmentEvaluatorInvitationService = require('./modules/assessment/assessmentEvaluatorInvitation.service');
 const maintenanceMode = require('./middleware/maintenanceMode');
 const platformSettingsController = require('./modules/admin/platformSettings.controller');
 
@@ -53,6 +55,19 @@ app.get('/api/v1/evaluator/invitations/:token', async (req, res, next) => {
   }
 });
 
+app.get('/api/v1/assessment-evaluator/invitations/:token', async (req, res, next) => {
+  try {
+    const token = String(req.params.token || '').trim();
+    if (!token || token.length < 32) {
+      return res.status(404).json({ success: false, message: 'Invalid assessment evaluator invitation.' });
+    }
+    const result = await assessmentEvaluatorInvitationService.getInvitationByToken(token);
+    return res.status(200).json({ success: true, message: 'Assessment evaluator invitation retrieved successfully.', data: result });
+  } catch (error) {
+    return next(error);
+  }
+});
+
 app.get('/api/v1/health', async (req, res) => {
   try {
     await prisma.$queryRaw`SELECT 1`;
@@ -85,6 +100,7 @@ app.use('/api/v1/faculty', facultyRoutes);
 app.use('/api/v1/student', studentRoutes);
 app.use('/api/v1/teams', teamRoutes);
 app.use('/api/v1/registrations', registrationRoutes);
+app.use('/api/v1/assessment-evaluator', evaluatorRoutes);
 
 app.use('/api', (req, res) => {
   res.status(404).json({

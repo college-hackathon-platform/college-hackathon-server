@@ -68,6 +68,13 @@ enum EventEvaluatorInvitationStatus {
   EXPIRED
 }
 
+enum AssessmentEvaluatorInvitationStatus {
+  PENDING
+  ACCEPTED
+  REVOKED
+  EXPIRED
+}
+
 enum EventEvaluatorEmailDeliveryStatus {
   PENDING
   SENT
@@ -80,19 +87,343 @@ enum PlatformStatus {
   MAINTENANCE
 }
 
+enum AssessmentStatus {
+  DRAFT
+  PUBLISHED
+  PAUSED
+  ARCHIVED
+}
+
+enum EnrollmentPolicy {
+  VOLUNTARY
+  MANDATORY
+  INVITATION
+  EVENT_REGISTRATION
+}
+
+enum EnrollmentSource {
+  VOLUNTARY
+  MANDATORY
+  INVITATION
+  EVENT_REGISTRATION
+}
+
+enum EnrollmentStatus {
+  INVITED
+  ELIGIBLE
+  ENROLLED
+  REVOKED
+  COMPLETED
+}
+
+enum QuestionBankVisibility {
+  PRIVATE
+  SHARED
+}
+
+enum QuestionType {
+  SINGLE_CHOICE
+  MULTIPLE_CHOICE
+  DESCRIPTIVE
+  SHORT_ANSWER
+  TRUE_FALSE
+  CODING
+}
+
+enum GradingMode {
+  AUTOMATIC
+  MANUAL
+  CODING
+}
+
+enum ObjectiveGradingPolicy {
+  EXACT_MATCH
+}
+
+enum ShortAnswerMatchMode {
+  EXACT
+  CASE_INSENSITIVE
+  NORMALIZED
+}
+
+enum UnansweredAnswerPolicy {
+  ZERO_SCORE
+}
+
+enum ScoreRoundingMode {
+  HALF_UP
+  HALF_EVEN
+  TOWARD_ZERO
+}
+
+enum AttemptStatus {
+  IN_PROGRESS
+  SUBMITTED
+  AUTO_SUBMITTED
+  VOID
+}
+
+enum SubmissionSource {
+  STUDENT
+  SYSTEM
+  ADMIN
+}
+
+enum EvaluationStatus {
+  PENDING
+  IN_PROGRESS
+  COMPLETED
+  RETURNED
+}
+
+enum ResultVisibility {
+  IMMEDIATE
+  AFTER_CLOSE
+  AFTER_RELEASE
+}
+
+enum ResultStatus {
+  PENDING
+  READY
+  RELEASED
+  WITHHELD
+}
+
+enum ExecutionStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum CreationModule {
+  ASSESSMENT
+  CODING_CONTEST
+}
+
+enum CreationAssignmentStatus {
+  PENDING
+  ACCEPTED
+  DECLINED
+  IN_PROGRESS
+  SUBMITTED
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum CodingContestStatus {
+  DRAFT
+  UNDER_REVIEW
+  APPROVED
+  PUBLISHED
+  PAUSED
+  ARCHIVED
+}
+
+enum ProblemDifficulty {
+  EASY
+  MEDIUM
+  HARD
+}
+
+enum CodingSubmissionVerdict {
+  PENDING
+  QUEUED
+  RUNNING
+  ACCEPTED
+  WRONG_ANSWER
+  TIME_LIMIT_EXCEEDED
+  MEMORY_LIMIT_EXCEEDED
+  COMPILATION_ERROR
+  RUNTIME_ERROR
+  INTERNAL_ERROR
+}
+
+// Append-only management history; intentionally independent of resource deletion.
+model ManagementAudit {
+  id           String   @id @default(uuid()) @db.Uuid
+  actorId      String   @db.Uuid
+  resourceType String   @db.VarChar(40)
+  resourceId   String   @db.Uuid
+  action       String   @db.VarChar(60)
+  details      Json?
+  createdAt    DateTime @default(now())
+
+  @@index([resourceType, resourceId, createdAt])
+}
+
+model CreationAssignment {
+  id                    String                   @id @default(uuid()) @db.Uuid
+  moduleType            CreationModule
+  facultyId             String                   @db.Uuid
+  createdById           String                   @db.Uuid
+  title                 String                   @db.VarChar(180)
+  description           String?                  @db.Text
+  instructions          String?                  @db.Text
+  requirements          Json?
+  expectedQuestionTypes String[]                 @default([])
+  marksConfig           Json?
+  deadline              DateTime?
+  status                CreationAssignmentStatus @default(PENDING)
+  targetAssessmentId    String?                  @db.Uuid
+  targetContestId       String?                  @unique @db.Uuid
+  respondedAt           DateTime?
+  responseNote          String?                  @db.Text
+  submittedAt           DateTime?
+  reviewNote            String?                  @db.Text
+  reviewedAt            DateTime?
+  reassignedAt          DateTime?
+  cancelledAt           DateTime?
+  createdAt             DateTime                 @default(now())
+  updatedAt             DateTime                 @updatedAt
+
+  faculty          User           @relation("CreationAssignmentFaculty", fields: [facultyId], references: [id], onDelete: Restrict)
+  createdBy        User           @relation("CreationAssignmentCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  targetAssessment Assessment?    @relation("CreationAssignmentAssessment", fields: [targetAssessmentId], references: [id], onDelete: SetNull)
+  targetContest    CodingContest? @relation("CreationAssignmentContest", fields: [targetContestId], references: [id], onDelete: SetNull)
+
+  @@index([facultyId, status])
+  @@index([createdById])
+  @@index([moduleType, status])
+  @@index([deadline])
+}
+
+model CodingContest {
+  id               String              @id @default(uuid()) @db.Uuid
+  title            String              @db.VarChar(180)
+  description      String?             @db.Text
+  instructions     String?             @db.Text
+  status           CodingContestStatus @default(DRAFT)
+  creatorId        String              @db.Uuid
+  assignmentId     String?             @db.Uuid
+  startsAt         DateTime?
+  endsAt           DateTime?
+  durationMinutes  Int?
+  allowedLanguages String[]            @default([])
+  scoringConfig    Json?
+  maxProblems      Int                 @default(10)
+  reviewNote       String?             @db.Text
+  reviewedAt       DateTime?
+  publishedAt      DateTime?
+  archivedAt       DateTime?
+  resultsReleasedAt DateTime?
+  resultsReleased   Boolean             @default(false)
+  createdAt        DateTime            @default(now())
+  updatedAt        DateTime            @updatedAt
+
+  creator      User                        @relation("CodingContestCreator", fields: [creatorId], references: [id], onDelete: Restrict)
+  assignment   CreationAssignment?         @relation("CreationAssignmentContest")
+  problems     CodingProblem[]
+  participants CodingContestParticipant[]
+  submissions  CodingContestSubmission[]
+
+  @@index([creatorId, status])
+  @@index([status, startsAt])
+}
+
+model CodingProblem {
+  id           String            @id @default(uuid()) @db.Uuid
+  contestId    String            @db.Uuid
+  position     Int
+  title        String            @db.VarChar(180)
+  statement    String            @db.Text
+  inputFormat  String?           @db.Text
+  outputFormat String?           @db.Text
+  constraints  String?           @db.Text
+  examples     Json              @default("[]")
+  difficulty   ProblemDifficulty @default(EASY)
+  marks        Decimal           @default(1) @db.Decimal(8, 2)
+  languages    String[]          @default([])
+  createdAt    DateTime          @default(now())
+  updatedAt    DateTime          @updatedAt
+
+  contest     CodingContest             @relation(fields: [contestId], references: [id], onDelete: Cascade)
+  testCases   CodingTestCase[]
+  submissions CodingContestSubmission[]
+
+  @@unique([contestId, position])
+  @@index([contestId])
+}
+
+model CodingTestCase {
+  id             String   @id @default(uuid()) @db.Uuid
+  problemId      String   @db.Uuid
+  position       Int
+  input          String   @db.Text
+  expectedOutput String   @db.Text
+  isSample       Boolean  @default(false)
+  weight         Decimal  @default(1) @db.Decimal(5, 2)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  problem CodingProblem @relation(fields: [problemId], references: [id], onDelete: Cascade)
+
+  @@unique([problemId, position])
+  @@index([problemId])
+}
+
+model CodingContestParticipant {
+  id           String    @id @default(uuid()) @db.Uuid
+  contestId    String    @db.Uuid
+  userId       String    @db.Uuid
+  registeredAt DateTime  @default(now())
+  startedAt    DateTime?
+  finishedAt   DateTime?
+  score        Decimal   @default(0) @db.Decimal(8, 2)
+
+  contest     CodingContest             @relation(fields: [contestId], references: [id], onDelete: Cascade)
+  user        User                      @relation("ContestParticipant", fields: [userId], references: [id], onDelete: Restrict)
+  submissions CodingContestSubmission[]
+
+  @@unique([contestId, userId])
+  @@index([contestId, score])
+  @@index([userId])
+}
+
+model CodingContestSubmission {
+  id              String                  @id @default(uuid()) @db.Uuid
+  contestId       String                  @db.Uuid
+  problemId       String                  @db.Uuid
+  userId          String                  @db.Uuid
+  participantId   String?                 @db.Uuid
+  language        String                  @db.VarChar(50)
+  sourceCode      String                  @db.Text
+  verdict         CodingSubmissionVerdict @default(PENDING)
+  score           Decimal                 @default(0) @db.Decimal(8, 2)
+  passedTestCases Int                     @default(0)
+  totalTestCases  Int                     @default(0)
+  executionTimeMs Int?
+  memoryUsedKb    Int?
+  compileOutput   String?                 @db.Text
+  testCaseResults Json?
+  createdAt       DateTime                @default(now())
+  updatedAt       DateTime                @updatedAt
+
+  contest     CodingContest             @relation(fields: [contestId], references: [id], onDelete: Cascade)
+  problem     CodingProblem             @relation(fields: [problemId], references: [id], onDelete: Cascade)
+  user        User                      @relation("ContestSubmitter", fields: [userId], references: [id], onDelete: Restrict)
+  participant CodingContestParticipant? @relation(fields: [participantId], references: [id], onDelete: SetNull)
+
+  @@index([contestId, userId])
+  @@index([contestId, problemId])
+  @@index([createdAt])
+}
+
 model PlatformSettings {
-  id                     String         @id @default("default") @db.VarChar(36)
-  platformName           String         @default("College Hackathon Platform") @db.VarChar(180)
-  platformDescription    String         @default("") @db.VarChar(1000)
-  supportEmail           String         @default("") @db.VarChar(255)
-  timezone               String         @default("UTC") @db.VarChar(100)
-  platformStatus         PlatformStatus @default(ONLINE)
-  allowEventCreation     Boolean        @default(true)
-  registrationEnabled    Boolean        @default(true)
-  maintenanceMode        Boolean        @default(false)
-  maintenanceMessage     String         @default("The platform is temporarily undergoing maintenance. Please try again later.") @db.VarChar(1000)
-  createdAt              DateTime       @default(now())
-  updatedAt              DateTime       @updatedAt
+  id                  String         @id @default("default") @db.VarChar(36)
+  platformName        String         @default("College Hackathon Platform") @db.VarChar(180)
+  platformDescription String         @default("") @db.VarChar(1000)
+  supportEmail        String         @default("") @db.VarChar(255)
+  timezone            String         @default("UTC") @db.VarChar(100)
+  platformStatus      PlatformStatus @default(ONLINE)
+  allowEventCreation  Boolean        @default(true)
+  registrationEnabled Boolean        @default(true)
+  maintenanceMode     Boolean        @default(false)
+  maintenanceMessage  String         @default("The platform is temporarily undergoing maintenance. Please try again later.") @db.VarChar(1000)
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
 }
 
 model User {
@@ -106,15 +437,28 @@ model User {
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @updatedAt
 
-  refreshTokens RefreshToken[]
-  createdEvents Event[] @relation("EventCreator")
-  ledTeams Team[] @relation("TeamLeader")
-  teamMemberships TeamMember[]
-  reviewedRegistrations EventRegistration[] @relation("RegistrationReviewer")
-  registrationStatusChanges RegistrationStatusHistory[] @relation("RegistrationStatusChanger")
-  facultyAssignments EventFacultyAssignment[] @relation("AssignedFaculty")
-  createdFacultyAssignments EventFacultyAssignment[] @relation("FacultyAssignmentCreator")
-  createdEvaluatorInvitations EventEvaluatorInvitation[] @relation("EvaluatorInvitationCreator")
+  refreshTokens                          RefreshToken[]
+  createdEvents                          Event[]                         @relation("EventCreator")
+  ledTeams                               Team[]                          @relation("TeamLeader")
+  teamMemberships                        TeamMember[]
+  reviewedRegistrations                  EventRegistration[]             @relation("RegistrationReviewer")
+  registrationStatusChanges              RegistrationStatusHistory[]     @relation("RegistrationStatusChanger")
+  facultyAssignments                     EventFacultyAssignment[]        @relation("AssignedFaculty")
+  createdFacultyAssignments              EventFacultyAssignment[]        @relation("FacultyAssignmentCreator")
+  createdEvaluatorInvitations            EventEvaluatorInvitation[]      @relation("EvaluatorInvitationCreator")
+  createdAssessmentEvaluatorInvitations  AssessmentEvaluatorInvitation[] @relation("AssessmentEvaluatorInvitationCreator")
+  acceptedAssessmentEvaluatorInvitations AssessmentEvaluatorInvitation[] @relation("AssessmentEvaluatorInvitationAcceptor")
+  createdAssessments                     Assessment[]                    @relation("AssessmentCreator")
+  assessmentEnrollments                  AssessmentEnrollment[]          @relation("AssessmentParticipant")
+  invitedAssessmentEnrollments           AssessmentEnrollment[]          @relation("AssessmentEnrollmentInviter")
+  ownedQuestionBanks                     QuestionBank[]                  @relation("QuestionBankOwner")
+  assessmentEvaluations                  AssessmentEvaluation[]          @relation("AssessmentEvaluator")
+  assessmentEvaluationRevisions          AssessmentEvaluationRevision[]  @relation("AssessmentEvaluationRevisionEvaluator")
+  creationAssignments                    CreationAssignment[]            @relation("CreationAssignmentFaculty")
+  createdCreationAssignments             CreationAssignment[]            @relation("CreationAssignmentCreator")
+  createdCodingContests                  CodingContest[]                 @relation("CodingContestCreator")
+  contestParticipations                  CodingContestParticipant[]      @relation("ContestParticipant")
+  contestSubmissions                     CodingContestSubmission[]       @relation("ContestSubmitter")
 
   @@index([email])
   @@index([role])
@@ -124,34 +468,35 @@ model User {
 }
 
 model Event {
-  id                     String      @id @default(uuid()) @db.Uuid
-  title                  String      @db.VarChar(180)
-  slug                   String      @unique @db.VarChar(220)
-  shortDescription       String      @default("") @db.VarChar(300)
-  description            String      @default("") @db.Text
-  status                 EventStatus @default(DRAFT)
-  mode                   EventMode   @default(ONLINE)
-  startDate              DateTime?
-  endDate                DateTime?
-  registrationStartDate  DateTime?
-  registrationEndDate    DateTime?
-  venue                  String?     @db.VarChar(255)
-  registrationCapacity   Int?
-  minTeamSize            Int         @default(1)
-  maxTeamSize            Int         @default(1)
-  eligibility            String?     @db.VarChar(1000)
-  rules                  String?     @db.Text
-  createdById            String      @db.Uuid
-  publishedAt            DateTime?
-  cancelledAt            DateTime?
-  createdAt              DateTime    @default(now())
-  updatedAt              DateTime    @updatedAt
+  id                    String      @id @default(uuid()) @db.Uuid
+  title                 String      @db.VarChar(180)
+  slug                  String      @unique @db.VarChar(220)
+  shortDescription      String      @default("") @db.VarChar(300)
+  description           String      @default("") @db.Text
+  status                EventStatus @default(DRAFT)
+  mode                  EventMode   @default(ONLINE)
+  startDate             DateTime?
+  endDate               DateTime?
+  registrationStartDate DateTime?
+  registrationEndDate   DateTime?
+  venue                 String?     @db.VarChar(255)
+  registrationCapacity  Int?
+  minTeamSize           Int         @default(1)
+  maxTeamSize           Int         @default(1)
+  eligibility           String?     @db.VarChar(1000)
+  rules                 String?     @db.Text
+  createdById           String      @db.Uuid
+  publishedAt           DateTime?
+  cancelledAt           DateTime?
+  createdAt             DateTime    @default(now())
+  updatedAt             DateTime    @updatedAt
 
-  createdBy User @relation("EventCreator", fields: [createdById], references: [id], onDelete: Restrict)
-  teams Team[]
-  registrations EventRegistration[]
-  facultyAssignments EventFacultyAssignment[]
+  createdBy            User                       @relation("EventCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  teams                Team[]
+  registrations        EventRegistration[]
+  facultyAssignments   EventFacultyAssignment[]
   evaluatorInvitations EventEvaluatorInvitation[]
+  assessments          Assessment[]
 
   @@index([status])
   @@index([mode])
@@ -161,22 +506,23 @@ model Event {
 }
 
 model Team {
-  id           String     @id @default(uuid()) @db.Uuid
-  name         String     @db.VarChar(120)
-  description  String?    @db.Text
-  inviteCodeHash String?  @db.VarChar(255)
+  id              String     @id @default(uuid()) @db.Uuid
+  name            String     @db.VarChar(120)
+  description     String?    @db.Text
+  inviteCodeHash  String?    @db.VarChar(255)
   inviteExpiresAt DateTime?
   inviteRevokedAt DateTime?
-  eventId      String     @db.Uuid
-  leaderId     String     @db.Uuid
-  status       TeamStatus @default(ACTIVE)
-  createdAt    DateTime   @default(now())
-  updatedAt    DateTime   @updatedAt
+  eventId         String     @db.Uuid
+  leaderId        String     @db.Uuid
+  status          TeamStatus @default(ACTIVE)
+  createdAt       DateTime   @default(now())
+  updatedAt       DateTime   @updatedAt
 
-  event Event @relation(fields: [eventId], references: [id], onDelete: Restrict)
-  leader User @relation("TeamLeader", fields: [leaderId], references: [id], onDelete: Restrict)
-  members TeamMember[]
-  registrations EventRegistration[]
+  event                 Event                  @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  leader                User                   @relation("TeamLeader", fields: [leaderId], references: [id], onDelete: Restrict)
+  members               TeamMember[]
+  registrations         EventRegistration[]
+  assessmentEnrollments AssessmentEnrollment[]
 
   @@unique([eventId, name])
   @@index([eventId])
@@ -185,15 +531,15 @@ model Team {
 }
 
 model TeamMember {
-  id       String           @id @default(uuid()) @db.Uuid
-  teamId   String           @db.Uuid
-  userId   String           @db.Uuid
-  role     TeamMemberRole
-  status   TeamMemberStatus @default(ACTIVE)
-  joinedAt DateTime?
-  leftAt   DateTime?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+  id        String           @id @default(uuid()) @db.Uuid
+  teamId    String           @db.Uuid
+  userId    String           @db.Uuid
+  role      TeamMemberRole
+  status    TeamMemberStatus @default(ACTIVE)
+  joinedAt  DateTime?
+  leftAt    DateTime?
+  createdAt DateTime         @default(now())
+  updatedAt DateTime         @updatedAt
 
   team Team @relation(fields: [teamId], references: [id], onDelete: Cascade)
   user User @relation(fields: [userId], references: [id], onDelete: Restrict)
@@ -216,10 +562,11 @@ model EventRegistration {
   createdAt       DateTime           @default(now())
   updatedAt       DateTime           @updatedAt
 
-  event Event @relation(fields: [eventId], references: [id], onDelete: Restrict)
-  team Team @relation(fields: [teamId], references: [id], onDelete: Restrict)
-  reviewedBy User? @relation("RegistrationReviewer", fields: [reviewedById], references: [id], onDelete: Restrict)
-  history RegistrationStatusHistory[]
+  event                 Event                       @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  team                  Team                        @relation(fields: [teamId], references: [id], onDelete: Restrict)
+  reviewedBy            User?                       @relation("RegistrationReviewer", fields: [reviewedById], references: [id], onDelete: Restrict)
+  history               RegistrationStatusHistory[]
+  assessmentEnrollments AssessmentEnrollment[]
 
   @@unique([eventId, teamId])
   @@index([eventId])
@@ -238,23 +585,23 @@ model RegistrationStatusHistory {
   createdAt      DateTime           @default(now())
 
   registration EventRegistration @relation(fields: [registrationId], references: [id], onDelete: Cascade)
-  changedBy User @relation("RegistrationStatusChanger", fields: [changedById], references: [id], onDelete: Restrict)
+  changedBy    User              @relation("RegistrationStatusChanger", fields: [changedById], references: [id], onDelete: Restrict)
 
   @@index([registrationId])
   @@index([createdAt])
 }
 
 model EventFacultyAssignment {
-  id         String   @id @default(uuid()) @db.Uuid
-  eventId    String   @db.Uuid
-  facultyId  String   @db.Uuid
-  assignedById String @db.Uuid
-  assignedAt DateTime @default(now())
-  createdAt  DateTime @default(now())
+  id           String   @id @default(uuid()) @db.Uuid
+  eventId      String   @db.Uuid
+  facultyId    String   @db.Uuid
+  assignedById String   @db.Uuid
+  assignedAt   DateTime @default(now())
+  createdAt    DateTime @default(now())
 
-  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
-  faculty User @relation("AssignedFaculty", fields: [facultyId], references: [id], onDelete: Cascade)
-  assignedBy User @relation("FacultyAssignmentCreator", fields: [assignedById], references: [id], onDelete: Restrict)
+  event      Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  faculty    User  @relation("AssignedFaculty", fields: [facultyId], references: [id], onDelete: Cascade)
+  assignedBy User  @relation("FacultyAssignmentCreator", fields: [assignedById], references: [id], onDelete: Restrict)
 
   @@unique([eventId, facultyId])
   @@index([eventId])
@@ -263,27 +610,27 @@ model EventFacultyAssignment {
 }
 
 model EventEvaluatorInvitation {
-  id           String                         @id @default(uuid()) @db.Uuid
-  eventId      String                         @db.Uuid
-  name         String                         @db.VarChar(255)
-  email        String                         @db.VarChar(255)
-  designation  String                         @db.VarChar(255)
-  organization String?                        @db.VarChar(255)
-  phone        String?                        @db.VarChar(40)
-  invitationMessage String?                   @db.Text
-  tokenHash    String                         @db.VarChar(64)
-  status       EventEvaluatorInvitationStatus @default(PENDING)
+  id                  String                            @id @default(uuid()) @db.Uuid
+  eventId             String                            @db.Uuid
+  name                String                            @db.VarChar(255)
+  email               String                            @db.VarChar(255)
+  designation         String                            @db.VarChar(255)
+  organization        String?                           @db.VarChar(255)
+  phone               String?                           @db.VarChar(40)
+  invitationMessage   String?                           @db.Text
+  tokenHash           String                            @db.VarChar(64)
+  status              EventEvaluatorInvitationStatus    @default(PENDING)
   emailDeliveryStatus EventEvaluatorEmailDeliveryStatus @default(PENDING)
-  emailDeliveryError String?                  @db.VarChar(500)
-  emailedAt    DateTime?
-  expiresAt    DateTime
-  revokedAt    DateTime?
-  createdById  String                         @db.Uuid
-  createdAt    DateTime                       @default(now())
-  updatedAt    DateTime                       @updatedAt
+  emailDeliveryError  String?                           @db.VarChar(500)
+  emailedAt           DateTime?
+  expiresAt           DateTime
+  revokedAt           DateTime?
+  createdById         String                            @db.Uuid
+  createdAt           DateTime                          @default(now())
+  updatedAt           DateTime                          @updatedAt
 
-  event Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
-  createdBy User @relation("EvaluatorInvitationCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  event     Event @relation(fields: [eventId], references: [id], onDelete: Cascade)
+  createdBy User  @relation("EvaluatorInvitationCreator", fields: [createdById], references: [id], onDelete: Restrict)
 
   @@index([eventId])
   @@index([email])
@@ -307,4 +654,359 @@ model RefreshToken {
   @@index([expiresAt])
   @@index([userId, expiresAt])
   @@index([userId, revokedAt])
+}
+
+model Assessment {
+  id                      String                 @id @default(uuid()) @db.Uuid
+  creatorId               String                 @db.Uuid
+  eventId                 String?                @db.Uuid
+  title                   String                 @db.VarChar(180)
+  instructions            String                 @default("") @db.Text
+  status                  AssessmentStatus       @default(DRAFT)
+  enrollmentPolicy        EnrollmentPolicy       @default(VOLUNTARY)
+  opensAt                 DateTime?
+  closesAt                DateTime?
+  durationMinutes         Int
+  maxAttempts             Int                    @default(1)
+  passingScore            Decimal?               @db.Decimal(8, 2)
+  totalMarks              Decimal?               @db.Decimal(8, 2)
+  objectiveGradingPolicy  ObjectiveGradingPolicy @default(EXACT_MATCH)
+  allowNegativeTotalScore Boolean                @default(false)
+  unansweredAnswerPolicy  UnansweredAnswerPolicy @default(ZERO_SCORE)
+  scorePrecision          Int                    @default(2)
+  scoreRoundingMode       ScoreRoundingMode      @default(HALF_UP)
+  resultVisibility        ResultVisibility       @default(AFTER_RELEASE)
+  version                 Int                    @default(1)
+  publishedAt             DateTime?
+  archivedAt              DateTime?
+  createdAt               DateTime               @default(now())
+  updatedAt               DateTime               @updatedAt
+
+  creator              User                            @relation("AssessmentCreator", fields: [creatorId], references: [id], onDelete: Restrict)
+  event                Event?                          @relation(fields: [eventId], references: [id], onDelete: Restrict)
+  questions            AssessmentQuestion[]
+  enrollments          AssessmentEnrollment[]
+  evaluatorInvitations AssessmentEvaluatorInvitation[]
+  creationAssignments  CreationAssignment[]            @relation("CreationAssignmentAssessment")
+
+  @@index([status, opensAt, closesAt])
+  @@index([eventId, status])
+  @@index([creatorId])
+}
+
+model AssessmentEnrollment {
+  id                  String           @id @default(uuid()) @db.Uuid
+  assessmentId        String           @db.Uuid
+  userId              String           @db.Uuid
+  registrationId      String?          @db.Uuid
+  teamId              String?          @db.Uuid
+  invitedById         String?          @db.Uuid
+  source              EnrollmentSource
+  status              EnrollmentStatus @default(ELIGIBLE)
+  invitationTokenHash String?          @db.VarChar(64)
+  invitationExpiresAt DateTime?
+  enrolledAt          DateTime?
+  createdAt           DateTime         @default(now())
+  updatedAt           DateTime         @updatedAt
+
+  assessment   Assessment          @relation(fields: [assessmentId], references: [id], onDelete: Restrict)
+  user         User                @relation("AssessmentParticipant", fields: [userId], references: [id], onDelete: Restrict)
+  registration EventRegistration?  @relation(fields: [registrationId], references: [id], onDelete: Restrict)
+  team         Team?               @relation(fields: [teamId], references: [id], onDelete: Restrict)
+  invitedBy    User?               @relation("AssessmentEnrollmentInviter", fields: [invitedById], references: [id], onDelete: Restrict)
+  attempts     AssessmentAttempt[]
+
+  // The composite key lets attempts enforce that their assessment matches this enrollment.
+  @@unique([id, assessmentId])
+  @@unique([assessmentId, userId])
+  @@index([assessmentId, status])
+  @@index([userId, status])
+  @@index([registrationId])
+  @@index([teamId])
+}
+
+model QuestionBank {
+  id         String                 @id @default(uuid()) @db.Uuid
+  ownerId    String                 @db.Uuid
+  name       String                 @db.VarChar(180)
+  visibility QuestionBankVisibility @default(PRIVATE)
+  createdAt  DateTime               @default(now())
+  updatedAt  DateTime               @updatedAt
+
+  owner     User                   @relation("QuestionBankOwner", fields: [ownerId], references: [id], onDelete: Restrict)
+  questions QuestionBankQuestion[]
+
+  @@index([ownerId, visibility])
+}
+
+model QuestionBankQuestion {
+  id                   String                @id @default(uuid()) @db.Uuid
+  questionBankId       String                @db.Uuid
+  questionType         QuestionType
+  prompt               String                @db.Text
+  defaultMarks         Decimal               @db.Decimal(8, 2)
+  negativeMarks        Decimal               @default(0) @db.Decimal(8, 2)
+  gradingMode          GradingMode
+  shortAnswerMatchMode ShortAnswerMatchMode?
+  rubric               String?               @db.Text
+  createdAt            DateTime              @default(now())
+  updatedAt            DateTime              @updatedAt
+
+  questionBank        QuestionBank         @relation(fields: [questionBankId], references: [id], onDelete: Cascade)
+  options             QuestionBankOption[]
+  assessmentQuestions AssessmentQuestion[]
+
+  @@index([questionBankId, createdAt])
+}
+
+model QuestionBankOption {
+  id                     String   @id @default(uuid()) @db.Uuid
+  questionBankQuestionId String   @db.Uuid
+  position               Int
+  text                   String   @db.Text
+  isCorrect              Boolean  @default(false)
+  createdAt              DateTime @default(now())
+  updatedAt              DateTime @updatedAt
+
+  question QuestionBankQuestion @relation(fields: [questionBankQuestionId], references: [id], onDelete: Cascade)
+
+  @@unique([questionBankQuestionId, position])
+  @@index([questionBankQuestionId])
+}
+
+model AssessmentQuestion {
+  id                     String                @id @default(uuid()) @db.Uuid
+  assessmentId           String                @db.Uuid
+  questionBankQuestionId String?               @db.Uuid
+  questionType           QuestionType
+  prompt                 String                @db.Text
+  position               Int
+  marks                  Decimal               @db.Decimal(8, 2)
+  negativeMarks          Decimal               @default(0) @db.Decimal(8, 2)
+  gradingMode            GradingMode
+  shortAnswerMatchMode   ShortAnswerMatchMode?
+  rubric                 String?               @db.Text
+  createdAt              DateTime              @default(now())
+  updatedAt              DateTime              @updatedAt
+
+  assessment           Assessment                 @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  questionBankQuestion QuestionBankQuestion?      @relation(fields: [questionBankQuestionId], references: [id], onDelete: SetNull)
+  options              AssessmentQuestionOption[]
+  answers              AssessmentAnswer[]
+  evaluations          AssessmentEvaluation[]
+
+  // Composite references prevent an answer/evaluation from crossing assessment boundaries.
+  @@unique([id, assessmentId])
+  @@unique([assessmentId, position])
+  @@index([assessmentId])
+  @@index([questionBankQuestionId])
+}
+
+model AssessmentQuestionOption {
+  id                   String   @id @default(uuid()) @db.Uuid
+  assessmentQuestionId String   @db.Uuid
+  position             Int
+  text                 String   @db.Text
+  isCorrect            Boolean  @default(false)
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  question      AssessmentQuestion       @relation(fields: [assessmentQuestionId], references: [id], onDelete: Cascade)
+  answerOptions AssessmentAnswerOption[]
+
+  @@unique([id, assessmentQuestionId])
+  @@unique([assessmentQuestionId, position])
+  @@index([assessmentQuestionId])
+}
+
+model AssessmentAttempt {
+  id                     String        @id @default(uuid()) @db.Uuid
+  assessmentEnrollmentId String        @db.Uuid
+  assessmentId           String        @db.Uuid
+  attemptNumber          Int
+  status                 AttemptStatus @default(IN_PROGRESS)
+  assessmentVersion      Int
+  startedAt              DateTime      @default(now())
+  expiresAt              DateTime
+  submittedAt            DateTime?
+  createdAt              DateTime      @default(now())
+  updatedAt              DateTime      @updatedAt
+
+  // assessmentId is repeated to make the enrollment/assessment pairing enforceable by a composite FK.
+  enrollment  AssessmentEnrollment   @relation(fields: [assessmentEnrollmentId, assessmentId], references: [id, assessmentId], onDelete: Restrict)
+  answers     AssessmentAnswer[]
+  submission  AssessmentSubmission?
+  evaluations AssessmentEvaluation[]
+  result      AssessmentResult?
+
+  @@unique([id, assessmentId])
+  @@unique([assessmentEnrollmentId, attemptNumber])
+  @@index([assessmentEnrollmentId, status])
+  @@index([status, expiresAt])
+}
+
+model AssessmentAnswer {
+  id                   String   @id @default(uuid()) @db.Uuid
+  assessmentAttemptId  String   @db.Uuid
+  assessmentQuestionId String   @db.Uuid
+  assessmentId         String   @db.Uuid
+  answerText           String?  @db.Text
+  codeLanguage         String?  @db.VarChar(60)
+  codeStorageKey       String?  @db.VarChar(512)
+  revision             Int      @default(1)
+  savedAt              DateTime @default(now())
+  createdAt            DateTime @default(now())
+  updatedAt            DateTime @updatedAt
+
+  // assessmentId ensures both referenced records belong to the same assessment.
+  attempt         AssessmentAttempt        @relation(fields: [assessmentAttemptId, assessmentId], references: [id, assessmentId], onDelete: Restrict)
+  question        AssessmentQuestion       @relation(fields: [assessmentQuestionId, assessmentId], references: [id, assessmentId], onDelete: Restrict)
+  selectedOptions AssessmentAnswerOption[]
+  executions      AssessmentExecution[]
+
+  @@unique([id, assessmentQuestionId])
+  @@unique([assessmentAttemptId, assessmentQuestionId])
+  @@index([assessmentId])
+}
+
+model AssessmentAnswerOption {
+  id                         String   @id @default(uuid()) @db.Uuid
+  assessmentAnswerId         String   @db.Uuid
+  assessmentQuestionOptionId String   @db.Uuid
+  assessmentQuestionId       String   @db.Uuid
+  createdAt                  DateTime @default(now())
+
+  // The shared question ID prevents selecting an option from a different question.
+  answer AssessmentAnswer         @relation(fields: [assessmentAnswerId, assessmentQuestionId], references: [id, assessmentQuestionId], onDelete: Cascade)
+  option AssessmentQuestionOption @relation(fields: [assessmentQuestionOptionId, assessmentQuestionId], references: [id, assessmentQuestionId], onDelete: Restrict)
+
+  @@unique([assessmentAnswerId, assessmentQuestionOptionId])
+  @@index([assessmentQuestionOptionId])
+}
+
+model AssessmentSubmission {
+  id                  String           @id @default(uuid()) @db.Uuid
+  assessmentAttemptId String           @unique @db.Uuid
+  idempotencyKey      String?          @unique @db.VarChar(128)
+  source              SubmissionSource
+  answerHash          String?          @db.VarChar(64)
+  submittedAt         DateTime         @default(now())
+  createdAt           DateTime         @default(now())
+
+  attempt AssessmentAttempt @relation(fields: [assessmentAttemptId], references: [id], onDelete: Restrict)
+
+  @@index([submittedAt])
+}
+
+model AssessmentEvaluation {
+  id                   String           @id @default(uuid()) @db.Uuid
+  assessmentAttemptId  String           @db.Uuid
+  assessmentQuestionId String           @db.Uuid
+  assessmentId         String           @db.Uuid
+  evaluatorId          String?          @db.Uuid
+  score                Decimal          @db.Decimal(8, 2)
+  feedback             String?          @db.Text
+  comment              String?          @db.Text
+  status               EvaluationStatus @default(PENDING)
+  evaluatedAt          DateTime?
+  createdAt            DateTime         @default(now())
+  updatedAt            DateTime         @updatedAt
+
+  attempt   AssessmentAttempt              @relation(fields: [assessmentAttemptId, assessmentId], references: [id, assessmentId], onDelete: Restrict)
+  question  AssessmentQuestion             @relation(fields: [assessmentQuestionId, assessmentId], references: [id, assessmentId], onDelete: Restrict)
+  evaluator User?                          @relation("AssessmentEvaluator", fields: [evaluatorId], references: [id], onDelete: Restrict)
+  revisions AssessmentEvaluationRevision[]
+
+  @@unique([assessmentAttemptId, assessmentQuestionId])
+  @@index([assessmentId, status])
+  @@index([evaluatorId, status])
+}
+
+model AssessmentEvaluationRevision {
+  id                     String           @id @default(uuid()) @db.Uuid
+  assessmentEvaluationId String           @db.Uuid
+  revision               Int
+  evaluatorId            String?          @db.Uuid
+  score                  Decimal          @db.Decimal(8, 2)
+  feedback               String?          @db.Text
+  comment                String?          @db.Text
+  status                 EvaluationStatus
+  evaluatedAt            DateTime?
+  createdAt              DateTime         @default(now())
+
+  evaluation AssessmentEvaluation @relation(fields: [assessmentEvaluationId], references: [id], onDelete: Restrict)
+  evaluator  User?                @relation("AssessmentEvaluationRevisionEvaluator", fields: [evaluatorId], references: [id], onDelete: Restrict)
+
+  @@unique([assessmentEvaluationId, revision])
+  @@index([assessmentEvaluationId, createdAt])
+  @@index([evaluatorId, createdAt])
+}
+
+model AssessmentResult {
+  id                  String       @id @default(uuid()) @db.Uuid
+  assessmentAttemptId String       @unique @db.Uuid
+  totalScore          Decimal      @db.Decimal(10, 2)
+  maximumScore        Decimal      @db.Decimal(10, 2)
+  passed              Boolean
+  status              ResultStatus @default(PENDING)
+  evaluatedAt         DateTime?
+  releasedAt          DateTime?
+  createdAt           DateTime     @default(now())
+  updatedAt           DateTime     @updatedAt
+
+  attempt AssessmentAttempt @relation(fields: [assessmentAttemptId], references: [id], onDelete: Restrict)
+
+  @@index([status, releasedAt])
+}
+
+model AssessmentEvaluatorInvitation {
+  id                  String                              @id @default(uuid()) @db.Uuid
+  assessmentId        String                              @db.Uuid
+  email               String                              @db.VarChar(255)
+  name                String?                             @db.VarChar(255)
+  tokenHash           String                              @db.VarChar(64)
+  status              AssessmentEvaluatorInvitationStatus @default(PENDING)
+  emailDeliveryStatus EventEvaluatorEmailDeliveryStatus   @default(PENDING)
+  emailDeliveryError  String?                             @db.VarChar(500)
+  emailedAt           DateTime?
+  expiresAt           DateTime
+  acceptedAt          DateTime?
+  acceptedByUserId    String?                             @db.Uuid
+  revokedAt           DateTime?
+  createdById         String                              @db.Uuid
+  createdAt           DateTime                            @default(now())
+  updatedAt           DateTime                            @updatedAt
+
+  assessment Assessment @relation(fields: [assessmentId], references: [id], onDelete: Cascade)
+  createdBy  User       @relation("AssessmentEvaluatorInvitationCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  acceptedBy User?      @relation("AssessmentEvaluatorInvitationAcceptor", fields: [acceptedByUserId], references: [id], onDelete: Restrict)
+
+  @@index([assessmentId])
+  @@index([email])
+  @@index([status])
+  @@index([expiresAt])
+  @@index([assessmentId, status])
+  @@index([acceptedByUserId])
+}
+
+model AssessmentExecution {
+  id                 String          @id @default(uuid()) @db.Uuid
+  assessmentAnswerId String          @db.Uuid
+  jobKey             String          @unique @db.VarChar(128)
+  status             ExecutionStatus @default(QUEUED)
+  language           String          @db.VarChar(60)
+  testCount          Int             @default(0)
+  passedCount        Int             @default(0)
+  score              Decimal?        @db.Decimal(8, 2)
+  artifactKey        String?         @db.VarChar(512)
+  queuedAt           DateTime        @default(now())
+  startedAt          DateTime?
+  completedAt        DateTime?
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+
+  answer AssessmentAnswer @relation(fields: [assessmentAnswerId], references: [id], onDelete: Restrict)
+
+  @@index([status, queuedAt])
+  @@index([assessmentAnswerId, queuedAt])
 }
