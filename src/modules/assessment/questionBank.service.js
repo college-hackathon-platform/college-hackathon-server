@@ -20,17 +20,28 @@ const BANK_QUESTION_SELECT = {
   questionBankId: true,
   questionType: true,
   prompt: true,
+  explanation: true,
+  difficulty: true,
+  subject: true,
+  topic: true,
+  subtopics: true,
+  language: true,
   defaultMarks: true,
   negativeMarks: true,
   gradingMode: true,
   shortAnswerMatchMode: true,
   rubric: true,
+  tags: {
+    orderBy: { tag: { name: 'asc' } },
+    select: { tag: { select: { id: true, name: true, slug: true } } },
+  },
   createdAt: true,
   updatedAt: true,
   options: {
     orderBy: { position: 'asc' },
     select: { id: true, position: true, text: true, isCorrect: true, createdAt: true, updatedAt: true },
   },
+  aiGeneratedFrom: { select: { id: true, batchId: true, reviewedById: true, reviewedAt: true, currentRevision: true, savedAt: true } },
 };
 
 function normalizeActor(actorInput) {
@@ -79,6 +90,22 @@ async function getOwnedBankQuestion(tx, bankId, questionId, actorInput) {
   });
   if (!question) throw httpError(404, 'Question not found.');
   return question;
+}
+
+async function ensureQuestionBankTags(tx, tagNames = []) {
+  const normalized = [...new Set(tagNames.map((name) => name.trim()).filter(Boolean))];
+  const tags = [];
+  for (const name of normalized) {
+    const slug = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '').slice(0, 80);
+    if (!slug) continue;
+    tags.push(await tx.questionBankTag.upsert({
+      where: { slug },
+      create: { name: name.slice(0, 80), slug },
+      update: {},
+      select: { id: true },
+    }));
+  }
+  return tags;
 }
 
 function assertQuestionDefinition(question) {
@@ -155,7 +182,23 @@ async function listBankQuestions(actorInput, bankId, filters) {
 
   const where = { questionBankId: bankId };
   if (filters.questionType) where.questionType = filters.questionType;
-  if (filters.search) where.prompt = { contains: filters.search, mode: 'insensitive' };
+  if (filters.difficulty) where.difficulty = filters.difficulty;
+  if (filters.subject) where.subject = { contains: filters.subject, mode: 'insensitive' };
+  if (filters.topic) where.topic = { contains: filters.topic, mode: 'insensitive' };
+  if (filters.source === 'AI_GENERATED') where.aiGeneratedFrom = { isNot: null };
+  if (filters.source === 'MANUAL') where.aiGeneratedFrom = { is: null };
+  if (filters.tag) {
+    const tagSlug = filters.tag.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    where.tags = { some: { tag: { slug: tagSlug } } };
+  }
+  if (filters.search) {
+    where.OR = [
+      { prompt: { contains: filters.search, mode: 'insensitive' } },
+      { subject: { contains: filters.search, mode: 'insensitive' } },
+      { topic: { contains: filters.search, mode: 'insensitive' } },
+      { tags: { some: { tag: { name: { contains: filters.search, mode: 'insensitive' } } } } },
+    ];
+  }
   const [items, total] = await Promise.all([
     prisma.questionBankQuestion.findMany({
       where,
@@ -186,22 +229,32 @@ async function createBankQuestion(actorInput, bankId, payload) {
   const shortAnswerMatchMode = defaultShortAnswerMatchMode(payload);
   assertQuestionDefinition({ ...payload, shortAnswerMatchMode });
 
-  return prisma.questionBankQuestion.create({
-    data: {
-      questionBankId: bankId,
-      questionType: payload.questionType,
-      prompt: payload.prompt,
-      defaultMarks: payload.defaultMarks,
-      negativeMarks: payload.negativeMarks,
-      gradingMode: payload.gradingMode,
-      shortAnswerMatchMode,
-      rubric: payload.rubric,
-      options: {
-        create: payload.options.map((option, index) => ({ ...option, position: index + 1 })),
+  return prisma.$transaction(async (tx) => {
+    const tagRecords = await ensureQuestionBankTags(tx, payload.tags);
+    return tx.questionBankQuestion.create({
+      data: {
+        questionBankId: bankId,
+        questionType: payload.questionType,
+        prompt: payload.prompt,
+        defaultMarks: payload.defaultMarks,
+        negativeMarks: payload.negativeMarks,
+        gradingMode: payload.gradingMode,
+        shortAnswerMatchMode,
+        rubric: payload.rubric,
+        explanation: payload.explanation,
+        difficulty: payload.difficulty,
+        subject: payload.subject,
+        topic: payload.topic,
+        subtopics: payload.subtopics,
+        language: payload.language,
+        tags: { create: tagRecords.map((tag) => ({ tagId: tag.id })) },
+        options: {
+          create: payload.options.map((option, index) => ({ ...option, position: index + 1 })),
+        },
       },
-    },
-    select: BANK_QUESTION_SELECT,
-  });
+      select: BANK_QUESTION_SELECT,
+    });
+  }, { isolationLevel: 'Serializable' });
 }
 
 async function updateBankQuestion(actorInput, bankId, questionId, payload) {
@@ -219,9 +272,17 @@ async function updateBankQuestion(actorInput, bankId, questionId, payload) {
     resulting.shortAnswerMatchMode = defaultShortAnswerMatchMode(resulting);
     assertQuestionDefinition(resulting);
 
+    const { tags, ...questionFields } = payload;
+    const data = { ...questionFields, shortAnswerMatchMode: resulting.shortAnswerMatchMode };
+    if (tags !== undefined) {
+      const tagRecords = await ensureQuestionBankTags(tx, tags);
+      await tx.questionBankQuestionTagLink.deleteMany({ where: { questionId } });
+      data.tags = { create: tagRecords.map((tag) => ({ tagId: tag.id })) };
+    }
+
     return tx.questionBankQuestion.update({
       where: { id: questionId },
-      data: { ...payload, shortAnswerMatchMode: resulting.shortAnswerMatchMode },
+      data,
       select: BANK_QUESTION_SELECT,
     });
   }, { isolationLevel: 'Serializable', timeout: 10000 });

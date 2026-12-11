@@ -14,7 +14,7 @@ const loginSchema = z.object({
 }).strict();
 
 const refreshTokenSchema = z.object({
-  refreshToken: z.string().min(20, 'Refresh token is missing or invalid.').optional(),
+  refreshToken: z.string().min(20, 'Refresh token is missing or invalid.').nullish(),
 }).strict();
 
 module.exports = {

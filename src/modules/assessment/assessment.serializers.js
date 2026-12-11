@@ -65,9 +65,20 @@ function serializeQuestionContent(question) {
 }
 
 function serializeQuestionForAdmin(question) {
+  const sourceQuestion = question.questionBankQuestion;
+  const aiSource = sourceQuestion?.aiGeneratedFrom || question.aiGeneratedFrom;
   return {
     ...serializeQuestionContent(question),
     questionBankQuestionId: question.questionBankQuestionId,
+    ...(question.questionBankQuestionId ? { source: aiSource ? {
+      type: 'AI_GENERATED',
+      generatedQuestionId: aiSource.id,
+      batchId: aiSource.batchId,
+      reviewedById: aiSource.reviewedById,
+      reviewedAt: aiSource.reviewedAt,
+      revision: aiSource.currentRevision,
+      savedAt: aiSource.savedAt,
+    } : { type: 'MANUAL' } } : {}),
     rubric: question.rubric,
     options: (question.options || []).map((option) => ({
       id: option.id,
@@ -84,11 +95,27 @@ function serializeBankQuestionForAdmin(question) {
     questionBankId: question.questionBankId,
     questionType: question.questionType,
     prompt: question.prompt,
+    explanation: question.explanation ?? null,
+    difficulty: question.difficulty ?? null,
+    subject: question.subject ?? null,
+    topic: question.topic ?? null,
+    subtopics: question.subtopics ?? [],
+    language: question.language ?? null,
+    source: question.aiGeneratedFrom ? {
+      type: 'AI_GENERATED',
+      generatedQuestionId: question.aiGeneratedFrom.id,
+      batchId: question.aiGeneratedFrom.batchId,
+      reviewedById: question.aiGeneratedFrom.reviewedById,
+      reviewedAt: question.aiGeneratedFrom.reviewedAt,
+      revision: question.aiGeneratedFrom.currentRevision,
+      savedAt: question.aiGeneratedFrom.savedAt,
+    } : { type: 'MANUAL' },
     defaultMarks: decimalValue(question.defaultMarks),
     negativeMarks: decimalValue(question.negativeMarks),
     gradingMode: question.gradingMode,
     shortAnswerMatchMode: question.shortAnswerMatchMode,
     rubric: question.rubric,
+    tags: (question.tags || []).map((item) => item.tag || item),
     options: (question.options || []).map((option) => ({
       id: option.id,
       position: option.position,

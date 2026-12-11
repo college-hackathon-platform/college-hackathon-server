@@ -1,4 +1,7 @@
 const codingContestService = require('./codingContest.service');
+const codingQuestionBankService = require('./codingQuestionBank.service');
+const codingRegistrationService = require('./codingRegistration.service');
+const codingSubmissionService = require('./codingSubmission.service');
 const { asyncController } = require('./assessment.http');
 
 const create = asyncController(async (req) => {
@@ -154,6 +157,78 @@ const getStudentSubmissions = asyncController(async (req) => {
   };
 });
 
+const getQuestionBankQuestions = asyncController(async (req) => {
+  const result = await codingQuestionBankService.listQuestions(req.user, req.query);
+  return {
+    statusCode: 200,
+    message: 'Coding questions retrieved successfully.',
+    data: result,
+  };
+});
+
+const registerForContest = asyncController(async (req) => {
+  const registration = await codingRegistrationService.registerStudent(req.user, req.params.contestId);
+  return {
+    statusCode: 201,
+    message: 'Successfully registered for the contest.',
+    data: { registration },
+  };
+});
+
+const cancelRegistration = asyncController(async (req) => {
+  const registration = await codingRegistrationService.cancelRegistration(req.user, req.params.contestId);
+  return {
+    statusCode: 200,
+    message: 'Registration cancelled successfully.',
+    data: { registration },
+  };
+});
+
+const getMyRegistration = asyncController(async (req) => {
+  const registration = await codingRegistrationService.getMyRegistration(req.user, req.params.contestId);
+  return {
+    statusCode: 200,
+    message: 'Registration status retrieved.',
+    data: { registration },
+  };
+});
+
+const runCustomCode = asyncController(async (req) => {
+  const result = await codingSubmissionService.runCustomCode(req.user, req.params.contestId, req.params.problemId, req.body);
+  return {
+    statusCode: 200,
+    message: 'Code executed successfully.',
+    data: result,
+  };
+});
+
+const submitSolution = asyncController(async (req) => {
+  const { submission, judgeJob } = await codingSubmissionService.submitSolution(req.user, req.params.contestId, req.params.problemId, req.body);
+  return {
+    statusCode: 201,
+    message: 'Solution submitted successfully and queued for judging.',
+    data: { submission, judgeJob },
+  };
+});
+
+const getSubmissionStatus = asyncController(async (req) => {
+  const submission = await codingSubmissionService.getSubmissionStatus(req.user, req.params.submissionId);
+  return {
+    statusCode: 200,
+    message: 'Submission status retrieved.',
+    data: { submission },
+  };
+});
+
+const getContestLeaderboard = asyncController(async (req) => {
+  const leaderboard = await codingSubmissionService.getContestLeaderboard(req.user, req.params.contestId);
+  return {
+    statusCode: 200,
+    message: 'Leaderboard retrieved successfully.',
+    data: { leaderboard },
+  };
+});
+
 module.exports = {
   create,
   list,
@@ -172,4 +247,12 @@ module.exports = {
   releaseResults,
   getResultSummary,
   getStudentSubmissions,
+  getQuestionBankQuestions,
+  registerForContest,
+  cancelRegistration,
+  getMyRegistration,
+  runCustomCode,
+  submitSolution,
+  getSubmissionStatus,
+  getContestLeaderboard,
 };

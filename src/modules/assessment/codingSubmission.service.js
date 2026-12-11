@@ -1,0 +1,356 @@
+const prisma = require('../../config/database');
+const { z } = require('zod');
+const { httpError } = require('./assessment.access');
+const judge0 = require('../../services/judge0.service');
+
+const uuid = z.string().uuid();
+
+const VERDICT_SCORES = {
+  ACCEPTED: 100,
+  PARTIAL_SCORE: 50,
+  WRONG_ANSWER: 0,
+  TIME_LIMIT_EXCEEDED: 0,
+  MEMORY_LIMIT_EXCEEDED: 0,
+  COMPILATION_ERROR: 0,
+  RUNTIME_ERROR: 0,
+  SYSTEM_ERROR: 0,
+};
+
+function requireAdminOrFaculty(actor) {
+  if (!['ADMIN', 'FACULTY'].includes(actor?.role)) {
+    throw httpError(403, 'Access denied.');
+  }
+}
+
+async function getContestForManagement(tx, contestId, actor) {
+  const contest = await tx.codingContest.findUnique({ where: { id: contestId } });
+  if (!contest) throw httpError(404, 'Coding contest not found.');
+  if (actor.role === 'FACULTY' && contest.creatorId !== actor.id) {
+    throw httpError(403, 'You do not have permission to manage this contest.');
+  }
+  return contest;
+}
+
+async function getProblemForContest(tx, problemId, contestId) {
+  const problem = await tx.codingProblem.findUnique({
+    where: { id: problemId },
+    include: { testCases: { orderBy: { position: 'asc' } } },
+  });
+  if (!problem) throw httpError(404, 'Problem not found.');
+  if (problem.contestId !== contestId) throw httpError(404, 'Problem not found in this contest.');
+  return problem;
+}
+
+async function runCustomCode(actor, contestId, problemId, payload) {
+  if (!judge0.isAvailable()) {
+    throw httpError(503, 'Code execution service is unavailable. Please try again later.');
+  }
+
+  uuid.parse(contestId);
+  uuid.parse(problemId);
+
+  const { sourceCode, language, customInput } = payload;
+
+  if (!sourceCode || typeof sourceCode !== 'string') {
+    throw httpError(422, 'Source code is required.');
+  }
+  if (!language || typeof language !== 'string') {
+    throw httpError(422, 'Programming language is required.');
+  }
+
+  const problem = await prisma.codingProblem.findUnique({
+    where: { id: problemId },
+    include: { testCases: { where: { isSample: true }, orderBy: { position: 'asc' } } },
+  });
+
+  if (!problem) throw httpError(404, 'Problem not found in this contest.');
+  if (!problem.contestId || problem.contestId !== contestId) {
+    throw httpError(404, 'Problem not found in this contest.');
+  }
+
+  const timeLimitMs = problem.timeLimitMs || 2000;
+  const memoryLimitKb = problem.memoryLimitKb || 262144;
+
+  const results = [];
+
+  // Run sample test cases
+  if (problem.testCases && problem.testCases.length > 0) {
+    const tcResults = await judge0.runBatch({
+      sourceCode,
+      languageName: language,
+      testCases: problem.testCases.map((tc) => ({
+        input: tc.input,
+        expectedOutput: tc.expectedOutput,
+      })),
+      timeLimitMs,
+      memoryLimitKb,
+    });
+
+    results.push({
+      type: 'sample',
+      testCases: problem.testCases.map((tc, idx) => ({
+        position: tc.position,
+        passed: tcResults[idx]?.passed || false,
+        timeMs: tcResults[idx]?.timeMs || null,
+        memoryKb: tcResults[idx]?.memoryKb || null,
+        stdout: tcResults[idx]?.stdout || '',
+        stderr: tcResults[idx]?.stderr || '',
+        compileOutput: tcResults[idx]?.compileOutput || '',
+      })),
+    });
+  }
+
+  // Run custom input if provided
+  if (customInput) {
+    const customResult = await judge0.runSingle({
+      sourceCode,
+      languageName: language,
+      stdin: customInput,
+      timeLimitMs,
+      memoryLimitKb,
+    });
+
+    results.push({
+      type: 'custom',
+      input: customInput,
+      passed: customResult.passed,
+      timeMs: customResult.timeMs,
+      memoryKb: customResult.memoryKb,
+      stdout: customResult.stdout,
+      stderr: customResult.stderr,
+      compileOutput: customResult.compileOutput,
+    });
+  }
+
+  return { results };
+}
+
+async function submitSolution(actor, contestId, problemId, payload) {
+  if (actor.role !== 'STUDENT') throw httpError(403, 'Only students can submit solutions.');
+  uuid.parse(contestId);
+  uuid.parse(problemId);
+
+  const { sourceCode, language, attemptNumber = 1 } = payload;
+
+  if (!sourceCode || typeof sourceCode !== 'string') {
+    throw httpError(422, 'Source code is required.');
+  }
+  if (!language || typeof language !== 'string') {
+    throw httpError(422, 'Programming language is required.');
+  }
+
+  return prisma.$transaction(async (tx) => {
+    // Lock contest to check status and deadline
+    await tx.$queryRaw`SELECT "id" FROM "CodingContest" WHERE "id" = ${contestId}::uuid FOR UPDATE`;
+
+    const contest = await tx.codingContest.findUnique({
+      where: { id: contestId },
+      include: { problems: { where: { id: problemId } } },
+    });
+
+    if (!contest) throw httpError(404, 'Contest not found.');
+    if (!['PUBLISHED', 'PAUSED'].includes(contest.status)) {
+      throw httpError(409, 'This contest is not currently accepting submissions.');
+    }
+
+    // Server-side deadline enforcement
+    const now = new Date();
+    if (contest.endsAt && contest.endsAt <= now) {
+      throw httpError(409, 'Contest has ended. No new submissions are accepted.');
+    }
+
+    // Check registration
+    const registration = await tx.codingContestRegistration.findUnique({
+      where: { contestId_userId: { contestId, userId: actor.id } },
+    });
+
+    if (!registration || !['APPROVED', 'PENDING'].includes(registration.status)) {
+      throw httpError(403, 'You are not registered for this contest.');
+    }
+
+    // Check attempt limit
+    const problem = await tx.codingProblem.findUnique({
+      where: { id: problemId },
+      include: { testCases: { orderBy: { position: 'asc' } } },
+    });
+
+    if (!problem) throw httpError(404, 'Problem not found in this contest.');
+
+    const submissionCount = await tx.codingContestSubmission.count({
+      where: { contestId, problemId, userId: actor.id },
+    });
+
+    if (submissionCount >= contest.maxAttempts) {
+      throw httpError(409, `Maximum attempts (${contest.maxAttempts}) reached for this problem.`);
+    }
+
+    // Create submission record
+    const submission = await tx.codingContestSubmission.create({
+      data: {
+        contestId,
+        problemId,
+        userId: actor.id,
+        participantId: registration.id,
+        language,
+        sourceCode,
+        verdict: 'QUEUED',
+        attemptNumber,
+      },
+      include: { user: { select: { id: true, name: true, email: true } } },
+    });
+
+    // Create judge job
+    const judgeJob = await tx.codingJudgeJob.create({
+      data: { submissionId: submission.id },
+    });
+
+    // Create test result records (pre-allocated)
+    const testResults = await tx.codingSubmissionTestResult.createMany({
+      data: problem.testCases.map((tc, idx) => ({
+        submissionId: submission.id,
+        position: idx + 1,
+        passed: false,
+        verdict: 'QUEUED',
+      })),
+      skipDuplicates: true,
+    });
+
+    return { submission, judgeJob };
+  }, { isolationLevel: 'Serializable' });
+}
+
+async function getSubmissionStatus(actor, submissionId) {
+  uuid.parse(submissionId);
+
+  const submission = await prisma.codingContestSubmission.findUnique({
+    where: { id: submissionId },
+    include: {
+      problem: { select: { id: true, title: true } },
+      judgeJob: true,
+      testResults: { orderBy: { position: 'asc' } },
+    },
+  });
+
+  if (!submission) throw httpError(404, 'Submission not found.');
+
+  // Authorization check
+  if (actor.role !== 'ADMIN' && submission.userId !== actor.id) {
+    throw httpError(403, 'You do not have permission to view this submission.');
+  }
+
+  return submission;
+}
+
+async function rejudgeSubmission(actor, submissionId) {
+  requireAdminOrFaculty(actor);
+  uuid.parse(submissionId);
+
+  return prisma.$transaction(async (tx) => {
+    const submission = await tx.codingContestSubmission.findUnique({
+      where: { id: submissionId },
+      include: { problem: { include: { testCases: true } } },
+    });
+
+    if (!submission) throw httpError(404, 'Submission not found.');
+
+    // Update verdict to QUEUED to trigger rejudge
+    const updated = await tx.codingContestSubmission.update({
+      where: { id: submissionId },
+      data: {
+        verdict: 'QUEUED',
+        score: 0,
+        passedTestCases: 0,
+        totalTestCases: submission.problem.testCases.length,
+        executionTimeMs: null,
+        memoryUsedKb: null,
+        compileOutput: null,
+        testCaseResults: null,
+        judgedAt: null,
+        rejudgeCount: { increment: 1 },
+      },
+      include: { judgeJob: true },
+    });
+
+    // Update or create judge job
+    if (updated.judgeJob) {
+      await tx.codingJudgeJob.update({
+        where: { id: updated.judgeJob.id },
+        data: { status: 'QUEUED', attempts: 0, lastError: null },
+      });
+    } else {
+      await tx.codingJudgeJob.create({ data: { submissionId: updated.id } });
+    }
+
+    return updated;
+  }, { isolationLevel: 'Serializable' });
+}
+
+async function listSubmissions(actor, contestId, filters = {}) {
+  requireAdminOrFaculty(actor);
+  uuid.parse(contestId);
+
+  await getContestForManagement(prisma, contestId, actor);
+
+  const page = Math.max(Number(filters.page || 1), 1);
+  const limit = Math.min(Math.max(Number(filters.limit || 20), 1), 100);
+  const where = { contestId };
+
+  if (filters.userId) {
+    uuid.parse(filters.userId);
+    where.userId = filters.userId;
+  }
+
+  if (filters.verdict) where.verdict = String(filters.verdict);
+
+  const [items, total] = await Promise.all([
+    prisma.codingContestSubmission.findMany({
+      where,
+      orderBy: { createdAt: 'desc' },
+      skip: (page - 1) * limit,
+      take: limit,
+      include: {
+        user: { select: { id: true, name: true, email: true } },
+        problem: { select: { id: true, title: true } },
+        judgeJob: true,
+      },
+    }),
+    prisma.codingContestSubmission.count({ where }),
+  ]);
+
+  return { items, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
+}
+
+async function getContestLeaderboard(actor, contestId) {
+  requireAdminOrFaculty(actor);
+  uuid.parse(contestId);
+
+  await getContestForManagement(prisma, contestId, actor);
+
+  const participants = await prisma.codingContestParticipant.findMany({
+    where: { contestId },
+    orderBy: [{ score: 'desc' }, { finishedAt: 'asc' }],
+    include: {
+      user: { select: { id: true, name: true, email: true } },
+      _count: { select: { submissions: { where: { verdict: 'ACCEPTED' } } } },
+    },
+  });
+
+  return participants.map((p, idx) => ({
+    rank: idx + 1,
+    userId: p.userId,
+    name: p.user.name,
+    email: actor.role === 'STUDENT' ? undefined : p.user.email,
+    score: Number(p.score),
+    problemsSolved: p._count.submissions,
+    lastAcceptedAt: p.finishedAt,
+  }));
+}
+
+module.exports = {
+  runCustomCode,
+  submitSolution,
+  getSubmissionStatus,
+  rejudgeSubmission,
+  listSubmissions,
+  getContestLeaderboard,
+};

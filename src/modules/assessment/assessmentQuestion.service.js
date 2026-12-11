@@ -23,6 +23,12 @@ const ASSESSMENT_QUESTION_SELECT = {
   rubric: true,
   createdAt: true,
   updatedAt: true,
+  questionBankQuestion: {
+    select: {
+      id: true,
+      aiGeneratedFrom: { select: { id: true, batchId: true, reviewedById: true, reviewedAt: true, currentRevision: true, savedAt: true } },
+    },
+  },
   options: {
     orderBy: { position: 'asc' },
     select: { id: true, position: true, text: true, isCorrect: true, createdAt: true, updatedAt: true },
@@ -84,6 +90,13 @@ async function findQuestionBankSource(tx, questionBankQuestionId, actor) {
       gradingMode: true,
       shortAnswerMatchMode: true,
       rubric: true,
+      explanation: true,
+      difficulty: true,
+      subject: true,
+      topic: true,
+      subtopics: true,
+      language: true,
+      aiGeneratedFrom: { select: { id: true, batchId: true, reviewedById: true, reviewedAt: true, currentRevision: true, savedAt: true } },
       options: {
         orderBy: { position: 'asc' },
         select: { position: true, text: true, isCorrect: true },
@@ -111,6 +124,20 @@ async function createAssessmentQuestion(actor, assessmentId, payload) {
     let questionBankQuestionId = null;
     if (payload.questionBankQuestionId) {
       const source = await findQuestionBankSource(tx, payload.questionBankQuestionId, actor);
+      const existingSelection = await tx.assessmentQuestion.findFirst({
+        where: { assessmentId, questionBankQuestionId: source.id },
+        select: { id: true },
+      });
+      if (existingSelection) throw httpError(409, 'This Question Bank question is already selected for this assessment.');
+      if (source.aiGeneratedFrom?.reviewedById) {
+        const sourceAIQuestion = await tx.aIGeneratedQuestion.findUnique({
+          where: { id: source.aiGeneratedFrom.id },
+          select: { reviewStatus: true, validationStatus: true, currentRevision: true },
+        });
+        if (!sourceAIQuestion || sourceAIQuestion.reviewStatus !== 'APPROVED' || sourceAIQuestion.validationStatus !== 'VALID' || sourceAIQuestion.currentRevision !== source.aiGeneratedFrom.currentRevision) {
+          throw httpError(409, 'AI-generated questions must remain approved and valid to be used in an assessment.');
+        }
+      }
       question = {
         questionType: source.questionType,
         prompt: source.prompt,
@@ -152,7 +179,25 @@ async function createAssessmentQuestion(actor, assessmentId, payload) {
           })),
         },
       },
-      select: ASSESSMENT_QUESTION_SELECT,
+      select: {
+        id: true,
+        assessmentId: true,
+        questionBankQuestionId: true,
+        questionType: true,
+        prompt: true,
+        position: true,
+        marks: true,
+        negativeMarks: true,
+        gradingMode: true,
+        shortAnswerMatchMode: true,
+        rubric: true,
+        createdAt: true,
+        updatedAt: true,
+        options: {
+          orderBy: { position: 'asc' },
+          select: { id: true, position: true, text: true, isCorrect: true, createdAt: true, updatedAt: true },
+        },
+      },
     });
     await bumpAssessmentVersion(tx, assessmentId);
     return created;
