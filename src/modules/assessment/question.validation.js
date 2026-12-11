@@ -23,6 +23,17 @@ const decimalScore = z.number()
   .refine((value) => Math.abs(value * 100 - Math.round(value * 100)) < 1e-8, 'Score supports at most two decimal places.');
 const positiveMarks = decimalScore.refine((value) => value > 0, 'Marks must be greater than zero.');
 
+const questionDifficulty = z.enum(['EASY', 'MEDIUM', 'HARD']);
+const questionBankMetadataShape = {
+  explanation: z.string().trim().max(10000).nullable().optional(),
+  difficulty: questionDifficulty.nullable().optional(),
+  subject: z.string().trim().max(180).nullable().optional(),
+  topic: z.string().trim().max(180).nullable().optional(),
+  subtopics: z.array(z.string().trim().min(1).max(180)).max(50).optional(),
+  language: z.string().trim().max(35).nullable().optional(),
+};
+const questionBankTagInputSchema = z.array(z.string().trim().min(1).max(80)).max(50).optional();
+
 const optionInputSchema = z.object({
   text: z.string().trim().min(1, 'Option text is required.').max(1000, 'Option text is too long.'),
   isCorrect: z.boolean(),
@@ -150,7 +161,12 @@ const listBankQuestionsSchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(20),
   search: z.string().trim().max(100).optional().default(''),
   questionType: questionTypes.optional(),
-  sortBy: z.enum(['questionType', 'createdAt', 'updatedAt']).default('createdAt'),
+  difficulty: questionDifficulty.optional(),
+  subject: z.string().trim().max(180).optional(),
+  topic: z.string().trim().max(180).optional(),
+  tag: z.string().trim().max(80).optional(),
+  source: z.enum(['AI_GENERATED', 'MANUAL']).optional(),
+  sortBy: z.enum(['questionType', 'difficulty', 'subject', 'topic', 'createdAt', 'updatedAt']).default('createdAt'),
   sortOrder: z.enum(['asc', 'desc']).default('desc'),
 }).strict();
 
@@ -165,7 +181,11 @@ const questionContentShape = {
   options: z.array(optionInputSchema).max(20).optional().default([]),
 };
 
-const createQuestionBankQuestionSchema = z.object(questionContentShape)
+const createQuestionBankQuestionSchema = z.object({
+  ...questionContentShape,
+  ...questionBankMetadataShape,
+  tags: questionBankTagInputSchema,
+})
   .strict()
   .superRefine(addQuestionCreationIssues);
 
@@ -177,6 +197,8 @@ const updateQuestionBankQuestionSchema = z.object({
   gradingMode: gradingModes.optional(),
   shortAnswerMatchMode: shortAnswerMatchModes.nullable().optional(),
   rubric: z.string().trim().max(10000).nullable().optional(),
+  ...questionBankMetadataShape,
+  tags: questionBankTagInputSchema,
 }).strict().refine((value) => Object.keys(value).length > 0, 'Provide at least one field to update.');
 
 const createOptionSchema = optionInputSchema;

@@ -17,6 +17,9 @@ const evaluationController = require('../assessment/assessment.evaluation.contro
 const assessmentEvaluatorInvitationController = require('../assessment/assessmentEvaluatorInvitation.controller');
 const creationWorkflowController = require('../assessment/creationWorkflow.controller');
 const codingContestController = require('../assessment/codingContest.controller');
+const codingQuestionBankController = require('../assessment/codingQuestionBank.controller');
+const codingRegistrationController = require('../assessment/codingRegistration.controller');
+const codingSubmissionController = require('../assessment/codingSubmission.controller');
 const multer = require('multer');
 const rateLimit = require('express-rate-limit');
 
@@ -108,6 +111,26 @@ router.post('/coding-contests/:contestId/review', codingContestController.review
 router.patch('/coding-contests/:contestId/status', codingContestController.updateStatus);
 router.patch('/coding-contests/:contestId/release-results', codingContestController.releaseResults);
 router.get('/coding-contests/:contestId/result-summary', codingContestController.getResultSummary);
+router.get('/coding-contests/:contestId/submissions', codingSubmissionController.listSubmissions);
+router.patch('/coding-contests/:contestId/submissions/:submissionId/rejudge', codingSubmissionController.rejudgeSubmission);
+router.get('/coding-contests/:contestId/registrations', codingRegistrationController.listRegistrations);
+router.patch('/coding-contests/:contestId/registrations/:registrationId/review', codingRegistrationController.reviewRegistration);
+router.get('/coding-contests/:contestId/registrations/analytics', codingRegistrationController.getRegistrationAnalytics);
+router.get('/coding-contests/:contestId/leaderboard', codingContestController.getContestLeaderboard);
+
+router.get('/coding-questions', codingQuestionBankController.listQuestions);
+router.get('/coding-questions/:questionId', codingQuestionBankController.getQuestion);
+router.post('/coding-questions', codingQuestionBankController.createQuestion);
+router.patch('/coding-questions/:questionId', codingQuestionBankController.updateQuestion);
+router.post('/coding-questions/:questionId/publish', codingQuestionBankController.publishQuestion);
+router.post('/coding-questions/:questionId/archive', codingQuestionBankController.archiveQuestion);
+router.post('/coding-questions/:questionId/restore', codingQuestionBankController.restoreQuestion);
+router.post('/coding-questions/import', codingQuestionBankController.importQuestions);
+router.get('/coding-questions/import-history', codingQuestionBankController.getImportHistory);
+router.get('/coding-questions/facets', codingQuestionBankController.getFacets);
+router.get('/coding-questions/:questionId/stats', codingQuestionBankController.getQuestionStats);
+router.get('/coding-questions/sources', codingQuestionBankController.listSources);
+router.post('/coding-questions/sources', codingQuestionBankController.createSource);
 
 router.get('/users/statistics', adminController.getStatistics);
 router.get('/users', adminController.listUsers);

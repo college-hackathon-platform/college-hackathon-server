@@ -1,0 +1,2 @@
+-- Placeholder migration (was created empty and blocked `prisma migrate`).
+-- Intentionally no-op. See the following `codearena_question_bank` migration.

@@ -121,6 +121,64 @@ enum QuestionBankVisibility {
   SHARED
 }
 
+enum QuestionDifficulty {
+  EASY
+  MEDIUM
+  HARD
+}
+
+enum AITargetModule {
+  ASSESSMENT
+  CODING_ARENA
+}
+
+enum AIGenerationStatus {
+  PENDING
+  GENERATING
+  GENERATED
+  PARTIAL
+  FAILED
+  CANCELLED
+}
+
+enum AIGeneratedQuestionType {
+  SINGLE_CHOICE
+  MULTIPLE_CHOICE
+  DESCRIPTIVE
+  SHORT_ANSWER
+  TRUE_FALSE
+  CODING
+}
+
+enum AIValidationStatus {
+  PENDING
+  VALID
+  INVALID
+}
+
+enum AIReviewStatus {
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+enum AIUsageStatus {
+  RESERVED
+  SUCCEEDED
+  FAILED
+  RATE_LIMITED
+  TIMED_OUT
+}
+
+enum AIQuestionReviewAction {
+  EDITED
+  REGENERATED
+  APPROVED
+  REJECTED
+  SAVED
+  CANCELLED
+}
+
 enum QuestionType {
   SINGLE_CHOICE
   MULTIPLE_CHOICE
@@ -234,12 +292,67 @@ enum CodingSubmissionVerdict {
   RUNNING
   ACCEPTED
   WRONG_ANSWER
+  PARTIAL_SCORE
   TIME_LIMIT_EXCEEDED
   MEMORY_LIMIT_EXCEEDED
   COMPILATION_ERROR
   RUNTIME_ERROR
   INTERNAL_ERROR
+  SYSTEM_ERROR
 }
+
+enum CodingQuestionStatus {
+  DRAFT
+  READY
+  PUBLISHED
+  ARCHIVED
+}
+
+enum CodingQuestionSourceType {
+  ORIGINAL
+  LICENSED_DATASET
+  EXTERNAL_METADATA
+}
+
+enum OutputComparisonMode {
+  EXACT
+  TRIMMED
+  TOKEN
+  FLOAT_TOLERANCE
+  CUSTOM_CHECKER
+}
+
+enum CodingContestVisibility {
+  PUBLIC
+  PRIVATE
+  INVITATION_ONLY
+}
+
+enum CodingRegistrationStatus {
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+}
+
+enum CodingJudgeJobStatus {
+  QUEUED
+  RUNNING
+  COMPLETED
+  FAILED
+  CANCELLED
+}
+
+enum CodingImportStatus {
+  PENDING
+  VALIDATING
+  COMPLETED
+  FAILED
+}
+
+
+
+
 
 // Append-only management history; intentionally independent of resource deletion.
 model ManagementAudit {
@@ -252,6 +365,158 @@ model ManagementAudit {
   createdAt    DateTime @default(now())
 
   @@index([resourceType, resourceId, createdAt])
+}
+
+model AIGenerationBatch {
+  id                   String             @id @default(uuid()) @db.Uuid
+  createdById          String             @db.Uuid
+  targetModule         AITargetModule
+  targetAssessmentId   String?            @db.Uuid
+  targetQuestionBankId String?            @db.Uuid
+  targetContestId      String?            @db.Uuid
+  provider             String             @db.VarChar(40)
+  model                String             @db.VarChar(160)
+  requirements         Json
+  instructions         String?            @db.Text
+  status               AIGenerationStatus @default(PENDING)
+  requestedCount       Int
+  generatedCount       Int                @default(0)
+  validatedCount       Int                @default(0)
+  approvedCount        Int                @default(0)
+  savedCount           Int                @default(0)
+  rejectedCount        Int                @default(0)
+  errorMetadata        Json?
+  idempotencyKey       String?            @db.VarChar(128)
+  startedAt            DateTime?
+  completedAt          DateTime?
+  cancelledAt          DateTime?
+  createdAt            DateTime           @default(now())
+  updatedAt            DateTime           @updatedAt
+
+  createdBy        User                 @relation("AIGenerationCreator", fields: [createdById], references: [id], onDelete: Restrict)
+  targetAssessment Assessment?          @relation(fields: [targetAssessmentId], references: [id], onDelete: SetNull)
+  targetQuestionBank QuestionBank?       @relation(fields: [targetQuestionBankId], references: [id], onDelete: SetNull)
+  targetContest    CodingContest?       @relation(fields: [targetContestId], references: [id], onDelete: SetNull)
+  questions        AIGeneratedQuestion[]
+  usage            AIGenerationUsage[]
+
+  @@unique([createdById, idempotencyKey])
+  @@index([createdById, createdAt])
+  @@index([targetModule, status, createdAt])
+  @@index([targetAssessmentId])
+  @@index([targetQuestionBankId])
+  @@index([targetContestId])
+}
+
+model AIGeneratedQuestion {
+  id                       String                  @id @default(uuid()) @db.Uuid
+  batchId                  String                  @db.Uuid
+  ordinal                  Int
+  targetModule             AITargetModule
+  questionType             AIGeneratedQuestionType
+  content                  Json
+  answerData               Json?
+  explanation              String?                 @db.Text
+  difficulty               QuestionDifficulty?
+  marks                    Decimal?                @db.Decimal(8, 2)
+  tags                     String[]                @default([])
+  metadata                 Json?
+  validationStatus         AIValidationStatus      @default(PENDING)
+  validationErrors         Json?
+  reviewStatus             AIReviewStatus          @default(PENDING)
+  reviewedById             String?                 @db.Uuid
+  reviewedAt               DateTime?
+  savedAssessmentQuestionId String?                 @unique @db.Uuid
+  savedCodingQuestionId    String?                 @unique @db.Uuid
+  savedAt                  DateTime?
+  duplicateMetadata        Json?
+  currentRevision          Int                     @default(1)
+  createdAt                DateTime                @default(now())
+  updatedAt                DateTime                @updatedAt
+
+  batch                   AIGenerationBatch        @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  reviewer                User?                    @relation("AIGeneratedQuestionReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+  savedAssessmentQuestion QuestionBankQuestion?    @relation("AIGeneratedSavedAssessmentQuestion", fields: [savedAssessmentQuestionId], references: [id], onDelete: SetNull)
+  savedCodingQuestion     CodingQuestion?          @relation("AIGeneratedSavedCodingQuestion", fields: [savedCodingQuestionId], references: [id], onDelete: SetNull)
+  revisions               AIGeneratedQuestionRevision[]
+  reviewEvents            AIQuestionReviewEvent[]
+
+  @@unique([batchId, ordinal])
+  @@index([batchId, validationStatus, reviewStatus])
+  @@index([targetModule, questionType, difficulty])
+  @@index([reviewedById, reviewedAt])
+}
+
+model AIGeneratedQuestionRevision {
+  id          String             @id @default(uuid()) @db.Uuid
+  questionId  String             @db.Uuid
+  revision    Int
+  content     Json
+  answerData  Json?
+  explanation String?            @db.Text
+  difficulty  QuestionDifficulty?
+  marks       Decimal?           @db.Decimal(8, 2)
+  tags        String[]           @default([])
+  metadata    Json?
+  changedById String             @db.Uuid
+  changeReason String?           @db.Text
+  createdAt   DateTime           @default(now())
+
+  question    AIGeneratedQuestion  @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  changedBy   User                 @relation("AIGeneratedQuestionRevisionActor", fields: [changedById], references: [id], onDelete: Restrict)
+  reviewEvents AIQuestionReviewEvent[] @relation("AIReviewRevision")
+  previousInReviewEvents AIQuestionReviewEvent[] @relation("AIReviewPreviousRevision")
+
+  @@unique([questionId, revision])
+  @@index([questionId, createdAt])
+}
+
+model AIGenerationUsage {
+  id                String       @id @default(uuid()) @db.Uuid
+  batchId           String       @db.Uuid
+  userId            String       @db.Uuid
+  provider          String       @db.VarChar(40)
+  model             String       @db.VarChar(160)
+  inputTokens       Int?
+  outputTokens      Int?
+  totalTokens       Int?
+  reservedTokens    Int          @default(0)
+  requestDurationMs Int?
+  attemptNumber     Int          @default(1)
+  requestNumber     Int
+  requestId         String       @db.VarChar(160)
+  status            AIUsageStatus
+  errorCategory     String?      @db.VarChar(80)
+  createdAt         DateTime     @default(now())
+
+  batch AIGenerationBatch @relation(fields: [batchId], references: [id], onDelete: Cascade)
+  user  User              @relation("AIGenerationUsageUser", fields: [userId], references: [id], onDelete: Restrict)
+
+  @@unique([batchId, requestNumber])
+  @@unique([batchId, requestId])
+  @@index([batchId, attemptNumber, requestNumber])
+  @@index([userId, createdAt])
+  @@index([provider, model, createdAt])
+  @@index([batchId, createdAt])
+}
+
+model AIQuestionReviewEvent {
+  id                 String                 @id @default(uuid()) @db.Uuid
+  questionId         String                 @db.Uuid
+  actorId            String                 @db.Uuid
+  action             AIQuestionReviewAction
+  revisionId         String?                @db.Uuid
+  previousRevisionId String?                @db.Uuid
+  details            Json?
+  createdAt          DateTime               @default(now())
+
+  question         AIGeneratedQuestion          @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  actor            User                         @relation("AIQuestionReviewActor", fields: [actorId], references: [id], onDelete: Restrict)
+  revision         AIGeneratedQuestionRevision? @relation("AIReviewRevision", fields: [revisionId], references: [id], onDelete: SetNull)
+  previousRevision AIGeneratedQuestionRevision? @relation("AIReviewPreviousRevision", fields: [previousRevisionId], references: [id], onDelete: SetNull)
+
+  @@index([questionId, createdAt])
+  @@index([actorId, createdAt])
 }
 
 model CreationAssignment {
@@ -304,6 +569,23 @@ model CodingContest {
   allowedLanguages String[]            @default([])
   scoringConfig    Json?
   maxProblems      Int                 @default(10)
+  slug             String?             @unique @db.VarChar(220)
+  category         String?             @db.VarChar(80)
+  visibility       CodingContestVisibility @default(PUBLIC)
+  bannerUrl        String?             @db.VarChar(500)
+  registrationDeadline DateTime?
+  maxParticipants  Int?
+  eligibleBranches String[]            @default([])
+  eligibleBatches  String[]            @default([])
+  eligibleYears    Int[]               @default([])
+  requiresApproval Boolean             @default(false)
+  rulesVersion      String             @default("v1") @db.VarChar(40)
+  maxAttempts      Int                 @default(1)
+  negativeMarking  Boolean             @default(false)
+  partialScoring   Boolean             @default(true)
+  freezeAt         DateTime?
+  finalizedAt      DateTime?
+  settings         Json?
   reviewNote       String?             @db.Text
   reviewedAt       DateTime?
   publishedAt      DateTime?
@@ -315,12 +597,17 @@ model CodingContest {
 
   creator      User                        @relation("CodingContestCreator", fields: [creatorId], references: [id], onDelete: Restrict)
   assignment   CreationAssignment?         @relation("CreationAssignmentContest")
+  aiGenerationBatches AIGenerationBatch[]
   problems     CodingProblem[]
   participants CodingContestParticipant[]
   submissions  CodingContestSubmission[]
+  registrations CodingRegistration[]
+  instructionAcceptances CodingInstructionAcceptance[]
+  violations   CodingContestViolation[]
 
   @@index([creatorId, status])
   @@index([status, startsAt])
+  @@index([visibility, status])
 }
 
 model CodingProblem {
@@ -336,15 +623,24 @@ model CodingProblem {
   difficulty   ProblemDifficulty @default(EASY)
   marks        Decimal           @default(1) @db.Decimal(8, 2)
   languages    String[]          @default([])
+  codingQuestionId        String?  @db.Uuid
+  codingQuestionVersionId String?  @db.Uuid
+  snapshot                Json?
+  topics                  String[] @default([])
+  timeLimitMs             Int?
+  memoryLimitKb           Int?
+  comparisonMode          OutputComparisonMode?
   createdAt    DateTime          @default(now())
   updatedAt    DateTime          @updatedAt
 
   contest     CodingContest             @relation(fields: [contestId], references: [id], onDelete: Cascade)
   testCases   CodingTestCase[]
   submissions CodingContestSubmission[]
-
+  codingQuestion        CodingQuestion?        @relation(fields: [codingQuestionId], references: [id], onDelete: SetNull)
+  codingQuestionVersion CodingQuestionVersion? @relation(fields: [codingQuestionVersionId], references: [id], onDelete: SetNull)
   @@unique([contestId, position])
   @@index([contestId])
+  @@index([codingQuestionId])
 }
 
 model CodingTestCase {
@@ -398,6 +694,11 @@ model CodingContestSubmission {
   memoryUsedKb    Int?
   compileOutput   String?                 @db.Text
   testCaseResults Json?
+  questionVersionId String?              @db.Uuid
+  attemptNumber   Int                     @default(1)
+  judgedAt        DateTime?
+  judgeMetadata   Json?
+  rejudgeCount    Int                     @default(0)
   createdAt       DateTime                @default(now())
   updatedAt       DateTime                @updatedAt
 
@@ -405,10 +706,13 @@ model CodingContestSubmission {
   problem     CodingProblem             @relation(fields: [problemId], references: [id], onDelete: Cascade)
   user        User                      @relation("ContestSubmitter", fields: [userId], references: [id], onDelete: Restrict)
   participant CodingContestParticipant? @relation(fields: [participantId], references: [id], onDelete: SetNull)
+  testResults CodingSubmissionTestResult[]
+  judgeJob    CodingJudgeJob?
 
   @@index([contestId, userId])
   @@index([contestId, problemId])
   @@index([createdAt])
+  @@index([verdict])
 }
 
 model PlatformSettings {
@@ -459,6 +763,17 @@ model User {
   createdCodingContests                  CodingContest[]                 @relation("CodingContestCreator")
   contestParticipations                  CodingContestParticipant[]      @relation("ContestParticipant")
   contestSubmissions                     CodingContestSubmission[]       @relation("ContestSubmitter")
+  createdCodingQuestions                 CodingQuestion[]                @relation("CodingQuestionCreator")
+  codingRegistrations                    CodingRegistration[]            @relation("CodingRegistrant")
+  reviewedCodingRegistrations            CodingRegistration[]            @relation("CodingRegistrationReviewer")
+  codingInstructionAcceptances           CodingInstructionAcceptance[]   @relation("CodingInstructionAcceptor")
+  codingViolations                       CodingContestViolation[]        @relation("CodingViolationUser")
+  createdCodingImportJobs                CodingImportJob[]               @relation("CodingImportCreator")
+  aiGenerationBatches                    AIGenerationBatch[]              @relation("AIGenerationCreator")
+  aiGenerationUsage                       AIGenerationUsage[]              @relation("AIGenerationUsageUser")
+  aiQuestionReviews                       AIQuestionReviewEvent[]           @relation("AIQuestionReviewActor")
+  reviewedAIGeneratedQuestions            AIGeneratedQuestion[]             @relation("AIGeneratedQuestionReviewer")
+  aiGeneratedQuestionRevisions           AIGeneratedQuestionRevision[]     @relation("AIGeneratedQuestionRevisionActor")
 
   @@index([email])
   @@index([role])
@@ -685,6 +1000,7 @@ model Assessment {
   creator              User                            @relation("AssessmentCreator", fields: [creatorId], references: [id], onDelete: Restrict)
   event                Event?                          @relation(fields: [eventId], references: [id], onDelete: Restrict)
   questions            AssessmentQuestion[]
+  aiGenerationBatches  AIGenerationBatch[]
   enrollments          AssessmentEnrollment[]
   evaluatorInvitations AssessmentEvaluatorInvitation[]
   creationAssignments  CreationAssignment[]            @relation("CreationAssignmentAssessment")
@@ -735,6 +1051,7 @@ model QuestionBank {
 
   owner     User                   @relation("QuestionBankOwner", fields: [ownerId], references: [id], onDelete: Restrict)
   questions QuestionBankQuestion[]
+  aiGenerationBatches AIGenerationBatch[]
 
   @@index([ownerId, visibility])
 }
@@ -749,14 +1066,24 @@ model QuestionBankQuestion {
   gradingMode          GradingMode
   shortAnswerMatchMode ShortAnswerMatchMode?
   rubric               String?               @db.Text
+  explanation          String?               @db.Text
+  difficulty           QuestionDifficulty?
+  subject              String?               @db.VarChar(180)
+  topic                String?               @db.VarChar(180)
+  subtopics            String[]              @default([])
+  language             String?               @db.VarChar(35)
   createdAt            DateTime              @default(now())
   updatedAt            DateTime              @updatedAt
 
   questionBank        QuestionBank         @relation(fields: [questionBankId], references: [id], onDelete: Cascade)
   options             QuestionBankOption[]
   assessmentQuestions AssessmentQuestion[]
+  tags                QuestionBankQuestionTagLink[]
+  aiGeneratedFrom     AIGeneratedQuestion? @relation("AIGeneratedSavedAssessmentQuestion")
 
   @@index([questionBankId, createdAt])
+  @@index([questionBankId, difficulty])
+  @@index([subject, topic])
 }
 
 model QuestionBankOption {
@@ -772,6 +1099,26 @@ model QuestionBankOption {
 
   @@unique([questionBankQuestionId, position])
   @@index([questionBankQuestionId])
+}
+
+model QuestionBankTag {
+  id        String   @id @default(uuid()) @db.Uuid
+  name      String   @unique @db.VarChar(80)
+  slug      String   @unique @db.VarChar(80)
+  createdAt DateTime @default(now())
+
+  questions QuestionBankQuestionTagLink[]
+}
+
+model QuestionBankQuestionTagLink {
+  questionId String @db.Uuid
+  tagId      String @db.Uuid
+
+  question QuestionBankQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  tag      QuestionBankTag      @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([questionId, tagId])
+  @@index([tagId])
 }
 
 model AssessmentQuestion {
@@ -1009,4 +1356,230 @@ model AssessmentExecution {
 
   @@index([status, queuedAt])
   @@index([assessmentAnswerId, queuedAt])
+}
+
+// ---------------------------------------------------------------------------
+// CodeArena — centralized coding question bank, contests, judging
+// ---------------------------------------------------------------------------
+
+model CodingQuestionSource {
+  id             String                  @id @default(uuid()) @db.Uuid
+  name           String                  @unique @db.VarChar(180)
+  url            String?                 @db.VarChar(500)
+  license        String?                 @db.VarChar(180)
+  attribution    String?                 @db.Text
+  datasetVersion String?                 @db.VarChar(80)
+  kind           CodingQuestionSourceType @default(ORIGINAL)
+  createdAt      DateTime                @default(now())
+  updatedAt      DateTime                @updatedAt
+
+  questions  CodingQuestion[]
+  importJobs CodingImportJob[]
+}
+
+model CodingQuestionTag {
+  id        String   @id @default(uuid()) @db.Uuid
+  name      String   @unique @db.VarChar(80)
+  slug      String   @unique @db.VarChar(80)
+  createdAt DateTime @default(now())
+
+  questions CodingQuestionTagLink[]
+}
+
+model CodingQuestion {
+  id                 String                @id @default(uuid()) @db.Uuid
+  slug               String                @unique @db.VarChar(220)
+  title              String                @db.VarChar(200)
+  difficulty         ProblemDifficulty     @default(EASY)
+  statement          String                @db.Text
+  inputFormat        String                @default("") @db.Text
+  outputFormat       String                @default("") @db.Text
+  constraints        String                @default("") @db.Text
+  hints              Json                  @default("[]")
+  editorial          String?               @db.Text
+  referenceSolution  String?               @db.Text
+  referenceLanguage  String?               @db.VarChar(40)
+  timeLimitMs        Int                   @default(2000)
+  memoryLimitKb      Int                   @default(262144)
+  supportedLanguages String[]              @default([])
+  comparisonMode     OutputComparisonMode  @default(TRIMMED)
+  checkerConfig      Json?
+  status             CodingQuestionStatus  @default(DRAFT)
+  currentVersion     Int                   @default(1)
+  usageCount         Int                   @default(0)
+  sourceId           String?               @db.Uuid
+  externalId         String?               @db.VarChar(200)
+  license            String?               @db.VarChar(180)
+  attribution        String?               @db.Text
+  authorName         String?               @db.VarChar(200)
+  validatedAt        DateTime?
+  publishedAt        DateTime?
+  archivedAt         DateTime?
+  createdById        String?               @db.Uuid
+  createdAt          DateTime              @default(now())
+  updatedAt          DateTime              @updatedAt
+
+  source    CodingQuestionSource?     @relation(fields: [sourceId], references: [id], onDelete: SetNull)
+  createdBy User?                     @relation("CodingQuestionCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  tags      CodingQuestionTagLink[]
+  aiGeneratedFrom AIGeneratedQuestion? @relation("AIGeneratedSavedCodingQuestion")
+  testCases CodingQuestionTestCase[]
+  versions  CodingQuestionVersion[]
+  problems  CodingProblem[]
+
+  @@index([status, difficulty])
+  @@index([difficulty])
+  @@index([usageCount])
+  @@index([sourceId])
+  @@index([externalId])
+}
+
+model CodingQuestionTagLink {
+  questionId String @db.Uuid
+  tagId      String @db.Uuid
+
+  question CodingQuestion     @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  tag      CodingQuestionTag  @relation(fields: [tagId], references: [id], onDelete: Cascade)
+
+  @@id([questionId, tagId])
+  @@index([tagId])
+}
+
+model CodingQuestionTestCase {
+  id             String   @id @default(uuid()) @db.Uuid
+  questionId     String   @db.Uuid
+  position       Int
+  groupName      String?  @db.VarChar(60)
+  input          String   @db.Text
+  expectedOutput String   @db.Text
+  isSample       Boolean  @default(false)
+  weight         Decimal  @default(1) @db.Decimal(5, 2)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  question CodingQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+
+  @@unique([questionId, position])
+  @@index([questionId])
+}
+
+model CodingQuestionVersion {
+  id          String               @id @default(uuid()) @db.Uuid
+  questionId  String               @db.Uuid
+  version     Int
+  snapshot    Json
+  status      CodingQuestionStatus @default(DRAFT)
+  validatedAt DateTime?
+  createdAt   DateTime             @default(now())
+
+  question CodingQuestion @relation(fields: [questionId], references: [id], onDelete: Cascade)
+  problems CodingProblem[]
+
+  @@unique([questionId, version])
+  @@index([questionId, version])
+}
+
+model CodingImportJob {
+  id            String             @id @default(uuid()) @db.Uuid
+  sourceId      String?            @db.Uuid
+  createdById   String             @db.Uuid
+  fileName      String?            @db.VarChar(255)
+  format        String             @db.VarChar(20)
+  status        CodingImportStatus @default(PENDING)
+  totalRecords  Int                @default(0)
+  importedCount Int                @default(0)
+  skippedCount  Int                @default(0)
+  failedCount   Int                @default(0)
+  errors        Json?
+  summary       Json?
+  startedAt     DateTime           @default(now())
+  completedAt   DateTime?
+
+  source    CodingQuestionSource? @relation(fields: [sourceId], references: [id], onDelete: SetNull)
+  createdBy User                  @relation("CodingImportCreator", fields: [createdById], references: [id], onDelete: Restrict)
+
+  @@index([status, startedAt])
+}
+
+model CodingRegistration {
+  id              String                    @id @default(uuid()) @db.Uuid
+  contestId       String                    @db.Uuid
+  userId          String                    @db.Uuid
+  status          CodingRegistrationStatus  @default(PENDING)
+  branch          String?                   @db.VarChar(80)
+  batch           String?                   @db.VarChar(40)
+  academicYear    Int?
+  rejectionReason String?                   @db.VarChar(500)
+  reviewedById    String?                   @db.Uuid
+  reviewedAt      DateTime?
+  registeredAt    DateTime                  @default(now())
+  updatedAt       DateTime                  @updatedAt
+
+  contest    CodingContest @relation(fields: [contestId], references: [id], onDelete: Cascade)
+  user       User          @relation("CodingRegistrant", fields: [userId], references: [id], onDelete: Cascade)
+  reviewedBy User?         @relation("CodingRegistrationReviewer", fields: [reviewedById], references: [id], onDelete: SetNull)
+
+  @@unique([contestId, userId])
+  @@index([contestId, status])
+  @@index([userId])
+}
+
+model CodingInstructionAcceptance {
+  id           String   @id @default(uuid()) @db.Uuid
+  contestId    String   @db.Uuid
+  userId       String   @db.Uuid
+  rulesVersion String   @db.VarChar(40)
+  acceptedAt   DateTime @default(now())
+
+  contest CodingContest @relation(fields: [contestId], references: [id], onDelete: Cascade)
+  user    User          @relation("CodingInstructionAcceptor", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@unique([contestId, userId])
+}
+
+model CodingContestViolation {
+  id         String   @id @default(uuid()) @db.Uuid
+  contestId  String   @db.Uuid
+  userId     String   @db.Uuid
+  type       String   @db.VarChar(60)
+  severity   String   @default("INFO") @db.VarChar(20)
+  metadata   Json?
+  occurredAt DateTime @default(now())
+
+  contest CodingContest @relation(fields: [contestId], references: [id], onDelete: Cascade)
+  user    User          @relation("CodingViolationUser", fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([contestId, userId])
+  @@index([contestId, occurredAt])
+}
+
+model CodingSubmissionTestResult {
+  id           String                  @id @default(uuid()) @db.Uuid
+  submissionId String                  @db.Uuid
+  position     Int
+  passed       Boolean
+  verdict      CodingSubmissionVerdict @default(PENDING)
+  timeMs       Int?
+  memoryKb     Int?
+  createdAt    DateTime                @default(now())
+
+  submission CodingContestSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+
+  @@unique([submissionId, position])
+  @@index([submissionId])
+}
+
+model CodingJudgeJob {
+  id           String               @id @default(uuid()) @db.Uuid
+  submissionId String               @unique @db.Uuid
+  status       CodingJudgeJobStatus @default(QUEUED)
+  attempts     Int                  @default(0)
+  lastError    String?              @db.Text
+  queuedAt     DateTime             @default(now())
+  startedAt    DateTime?
+  completedAt  DateTime?
+
+  submission CodingContestSubmission @relation(fields: [submissionId], references: [id], onDelete: Cascade)
+
+  @@index([status, queuedAt])
 }

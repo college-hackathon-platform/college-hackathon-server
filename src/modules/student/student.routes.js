@@ -4,6 +4,8 @@ const authorizeRoles = require('../../middleware/authorize');
 const assessmentEnrollmentController = require('../assessment/assessment.enrollment.controller');
 const assessmentAttemptController = require('../assessment/assessment.attempt.controller');
 const codingContestController = require('../assessment/codingContest.controller');
+const codingRegistrationController = require('../assessment/codingRegistration.controller');
+const codingSubmissionController = require('../assessment/codingSubmission.controller');
 
 const router = express.Router();
 
@@ -30,5 +32,13 @@ router.get('/coding-contests', codingContestController.list);
 router.get('/coding-contests/:contestId', codingContestController.getById);
 router.get('/coding-contests/:contestId/result-summary', codingContestController.getResultSummary);
 router.get('/coding-contests/:contestId/submissions', codingContestController.getStudentSubmissions);
+router.post('/coding-contests/:contestId/register', codingContestController.registerForContest);
+router.delete('/coding-contests/:contestId/register', codingContestController.cancelRegistration);
+router.get('/coding-contests/:contestId/my-registration', codingContestController.getMyRegistration);
+router.get('/coding-contests/:contestId/leaderboard', codingContestController.getContestLeaderboard);
+
+router.post('/coding-contests/:contestId/problems/:problemId/run', codingContestController.runCustomCode);
+router.post('/coding-contests/:contestId/problems/:problemId/submit', codingContestController.submitSolution);
+router.get('/coding-contests/:contestId/submissions/:submissionId', codingContestController.getSubmissionStatus);
 
 module.exports = router;

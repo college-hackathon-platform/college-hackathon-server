@@ -15,6 +15,7 @@ const evaluatorService = require('./modules/admin/evaluatorManagement.service');
 const assessmentEvaluatorInvitationService = require('./modules/assessment/assessmentEvaluatorInvitation.service');
 const maintenanceMode = require('./middleware/maintenanceMode');
 const platformSettingsController = require('./modules/admin/platformSettings.controller');
+const aiRoutes = require('./modules/ai/ai.routes');
 
 const app = express();
 const allowedOrigin = String(process.env.CLIENT_URL || 'http://localhost:5173').trim().replace(/^['"]|['"]$/g, '').replace(/\/$/, '');
@@ -32,7 +33,7 @@ app.use(
     },
     credentials: true,
     methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Refresh-Token', 'Origin'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Refresh-Token', 'Origin', 'Idempotency-Key'],
   }),
 );
 app.use(express.json({ limit: '1mb' }));
@@ -101,6 +102,8 @@ app.use('/api/v1/student', studentRoutes);
 app.use('/api/v1/teams', teamRoutes);
 app.use('/api/v1/registrations', registrationRoutes);
 app.use('/api/v1/assessment-evaluator', evaluatorRoutes);
+app.use('/api/v1/admin/ai', aiRoutes);
+app.use('/api/v1/faculty/ai', aiRoutes);
 
 app.use('/api', (req, res) => {
   res.status(404).json({

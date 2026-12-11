@@ -8,6 +8,8 @@ const questionBankController = require('../assessment/questionBank.controller');
 const evaluationController = require('../assessment/assessment.evaluation.controller');
 const creationWorkflowController = require('../assessment/creationWorkflow.controller');
 const codingContestController = require('../assessment/codingContest.controller');
+const codingRegistrationController = require('../assessment/codingRegistration.controller');
+const codingSubmissionController = require('../assessment/codingSubmission.controller');
 const multer = require('multer');
 
 const upload = multer({
@@ -80,6 +82,11 @@ router.patch('/coding-contests/:contestId/problems/:problemId/test-cases/:testCa
 router.delete('/coding-contests/:contestId/problems/:problemId/test-cases/:testCaseId', codingContestController.removeTestCase);
 router.post('/coding-contests/:contestId/submit-review', codingContestController.submitForReview);
 router.get('/coding-contests/:contestId/result-summary', codingContestController.getResultSummary);
+router.get('/coding-contests/:contestId/submissions', codingSubmissionController.listSubmissions);
+router.get('/coding-contests/:contestId/registrations', codingRegistrationController.listRegistrations);
+router.patch('/coding-contests/:contestId/registrations/:registrationId/review', codingRegistrationController.reviewRegistration);
+router.get('/coding-contests/:contestId/registrations/analytics', codingRegistrationController.getRegistrationAnalytics);
+router.get('/coding-contests/:contestId/leaderboard', codingContestController.getContestLeaderboard);
 
 router.post('/question-banks', questionBankController.createBank);
 router.get('/question-banks', questionBankController.listBanks);
