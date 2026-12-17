@@ -140,11 +140,26 @@ async function listQuestions(actor, filters = {}) {
     };
   }
 
+  if (filters.category) {
+    where.OR = [
+      ...(where.OR || []),
+      { tags: { some: { tag: { name: { equals: String(filters.category), mode: 'insensitive' } } } } },
+      { tags: { some: { tag: { slug: String(filters.category).toLowerCase() } } } },
+    ];
+  }
+
+  if (actor.role !== 'ADMIN') where.createdById = actor.id;
+  if (filters.sourceKind === 'AI') where.aiGeneratedFrom = { isNot: null };
+  if (filters.sourceKind === 'MANUAL') where.aiGeneratedFrom = { is: null };
+
   if (search) {
     where.OR = [
+      ...(where.OR || []),
       { title: { contains: search, mode: 'insensitive' } },
       { slug: { contains: search, mode: 'insensitive' } },
       { externalId: { contains: search, mode: 'insensitive' } },
+      { statement: { contains: search, mode: 'insensitive' } },
+      { tags: { some: { tag: { name: { contains: search, mode: 'insensitive' } } } } },
     ];
   }
 
@@ -185,7 +200,7 @@ async function getQuestion(actor, id) {
   });
 
   if (!question) throw httpError(404, 'Coding question not found.');
-  if (actor.role !== 'ADMIN' && !['READY', 'PUBLISHED'].includes(question.status)) {
+  if (actor.role !== 'ADMIN' && (question.createdById !== actor.id || !['READY', 'PUBLISHED'].includes(question.status))) {
     throw httpError(404, 'Coding question not found.');
   }
 
@@ -206,7 +221,7 @@ async function getQuestion(actor, id) {
 }
 
 async function createQuestion(actor, payload) {
-  requireAdmin(actor);
+  requireAdminOrFaculty(actor);
   const validated = createQuestionSchema.parse(payload);
   const { tags, testCases, ...questionData } = validated;
 
@@ -219,7 +234,8 @@ async function createQuestion(actor, payload) {
     const question = await tx.codingQuestion.create({
       data: {
         ...questionData,
-        status: 'DRAFT',
+        status: actor.role === 'ADMIN' ? 'DRAFT' : 'READY',
+        validatedAt: actor.role === 'ADMIN' ? undefined : new Date(),
         createdById: actor.id,
         tags: {
           create: tagRecords.map((t) => ({ tagId: t.id })),

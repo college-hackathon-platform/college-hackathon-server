@@ -19,7 +19,7 @@ async function getContestForManagement(tx, contestId, actor) {
   return contest;
 }
 
-async function registerStudent(actor, contestId) {
+async function registerStudent(actor, contestId, payload = {}) {
   if (actor.role !== 'STUDENT') throw httpError(403, 'Only students can register for contests.');
   uuid.parse(contestId);
 
@@ -45,15 +45,27 @@ async function registerStudent(actor, contestId) {
     const user = await tx.user.findUnique({ where: { id: actor.id } });
     if (!user || user.status !== 'ACTIVE') throw httpError(403, 'Your account is not active.');
 
-    // Check capacity
+    // Only approved participants consume capacity; applications awaiting review do not block other eligible students.
     if (contest.maxParticipants) {
-      const approvedCount = await tx.codingRegistration.count({
-        where: { contestId, status: { in: ['APPROVED', 'PENDING'] } },
-      });
-      if (approvedCount >= contest.maxParticipants) {
-        throw httpError(409, 'Contest has reached maximum participant capacity.');
-      }
+      const approvedCount = await tx.codingRegistration.count({ where: { contestId, status: 'APPROVED' } });
+      if (approvedCount >= contest.maxParticipants) throw httpError(409, 'Contest has reached maximum participant capacity.');
     }
+
+    const profile = await tx.studentProfile.findUnique({ where: { userId: actor.id }, select: { branch: true, batch: true, graduationYear: true } });
+    const branch = profile?.branch || payload?.branch || null;
+    const batch = profile?.batch || payload?.batch || null;
+    const academicYear = profile?.graduationYear || payload?.academicYear || null;
+    if (contest.eligibleBranches?.length && (!branch || !contest.eligibleBranches.includes(branch))) throw httpError(403, 'Your branch is not eligible for this contest.');
+    if (contest.eligibleBatches?.length && (!batch || !contest.eligibleBatches.includes(batch))) throw httpError(403, 'Your batch is not eligible for this contest.');
+    if (contest.eligibleYears?.length && (!academicYear || !contest.eligibleYears.includes(Number(academicYear)))) throw httpError(403, 'Your academic year is not eligible for this contest.');
+
+    // registrationApprovalMode is canonical; requiresApproval is the legacy
+    // mirror kept in sync by codingContest.service. Fall back to the legacy
+    // flag for rows created before the mode column existed.
+    const manualApproval = contest.registrationApprovalMode
+      ? contest.registrationApprovalMode === 'MANUAL'
+      : Boolean(contest.requiresApproval);
+    const initialStatus = manualApproval ? 'PENDING' : 'APPROVED';
 
     // Prevent duplicate registration
     const existing = await tx.codingRegistration.findUnique({
@@ -65,10 +77,13 @@ async function registerStudent(actor, contestId) {
         return tx.codingRegistration.update({
           where: { id: existing.id },
           data: {
-            status: contest.requiresApproval ? 'PENDING' : 'APPROVED',
+            status: initialStatus,
             rejectionReason: null,
             reviewedById: null,
             reviewedAt: null,
+            branch,
+            batch,
+            academicYear,
             registeredAt: new Date(),
           },
         });
@@ -80,7 +95,10 @@ async function registerStudent(actor, contestId) {
       data: {
         contestId,
         userId: actor.id,
-        status: contest.requiresApproval ? 'PENDING' : 'APPROVED',
+        status: initialStatus,
+        branch,
+        batch,
+        academicYear,
       },
     });
   }, { isolationLevel: 'Serializable' });

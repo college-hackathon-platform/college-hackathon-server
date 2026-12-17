@@ -25,6 +25,10 @@ test('AI routes protect generation for ADMIN/FACULTY and keep provider diagnosti
     ['/assessment/generations/:batchId/candidates/:candidateId/reject', 'post'],
     ['/assessment/generations/:batchId/candidates/:candidateId/history', 'get'],
     ['/assessment/generations/:batchId/candidates/:candidateId/revisions/:revision/restore', 'post'],
+    ['/coding/generations', 'post'],
+    ['/coding/generations/:batchId', 'get'],
+    ['/coding/generations/:batchId/candidates/:candidateId/review', 'post'],
+    ['/coding/generations/:batchId/candidates/:candidateId/save-to-question-bank', 'post'],
   ]);
   const statusLayer = aiRoutes.stack.find((layer) => layer.route?.path === '/status');
   const smokeLayer = aiRoutes.stack.find((layer) => layer.route?.path === '/diagnostics/gemini-smoke-test');

@@ -11,7 +11,29 @@ const {
 const { validateBatchCandidates } = require('../validators/aiGeneratedQuestion.validation');
 const { reserveGenerationQuota } = require('./aiQuota.service');
 const { recordProviderRequestUsage } = require('./aiUsage.service');
+const { randomUUID: createRequestId } = require('node:crypto');
 const { AIProviderError, AI_PROVIDER_ERROR_CODES, sanitizeProviderError } = require('../errors/aiProvider.errors');
+
+function logProviderFailure(error, { model, attemptNumber, requestId, operation }) {
+  const statusCode = Number(error?.status ?? error?.statusCode ?? error?.response?.status) || null;
+  const providerStatus = String(error?.error?.status || '').slice(0, 80) || null;
+  const message = String(error?.error?.message || error?.message || 'Unknown provider failure')
+    .replace(/(key|api_key|apikey)=\S+/gi, '$1=[REDACTED]')
+    .replace(/AIza[\w-]{20,}/g, '[REDACTED]')
+    .slice(0, 300);
+  console.error('[AI provider request failed]', JSON.stringify({
+    endpoint: 'https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent',
+    provider: 'gemini',
+    origin: 'gemini',
+    operation,
+    requestId,
+    model,
+    statusCode,
+    providerStatus,
+    message,
+    attemptNumber,
+  }));
+}
 
 const QUESTION_OUTPUT_SCHEMA = {
   type: 'object',
@@ -193,7 +215,9 @@ async function generateQuestions({
   }
   requirements = { ...requirements, typeDistribution: normalizeTypeDistribution(requirements), difficultyDistribution: normalizeDifficultyDistribution(requirements) };
 
-  const idempotencyKey = payload.idempotencyKey || randomUUID();
+  const idempotencyKey = payload.idempotencyKey || createRequestId();
+  const requestId = createRequestId();
+  const operation = 'assessment_question_generation';
   let batch = await prisma.aIGenerationBatch.findFirst({ where: { createdById: actor.id, idempotencyKey } });
   if (batch) {
     if (batch.status !== 'PENDING') return getGenerationBatch({ actor, batchId: batch.id, prisma });
@@ -228,8 +252,9 @@ async function generateQuestions({
   let candidates = [];
   const provider = providerFactory({ env });
   let generationError = null;
-  for (let attemptNumber = 1; attemptNumber <= config.retryLimit + 1; attemptNumber += 1) {
+  for (let attemptNumber = 1; attemptNumber <= 1; attemptNumber += 1) {
     try {
+      reservation = null;
       reservation = await reserveRequestUsage({
         db: prisma,
         batchId: batch.id,
@@ -238,15 +263,54 @@ async function generateQuestions({
         outputBudget: requirements.requestedCount,
         attemptNumber,
       });
-      const providerRequestId = reservation.requestId;
+      let providerRequestId = reservation.requestId;
       const providerRequest = provider.generateStructured({
         model: config.geminiModel,
         prompt: structuredPrompt(requirements),
         schema: QUESTION_OUTPUT_SCHEMA,
         maxOutputTokens: config.maxOutputTokens,
         timeoutMs: config.timeoutMs,
-        retryLimit: 0,
-        metadata: { requestLabel: 'assessment_question_generation' },
+        retryLimit: config.retryLimit,
+        metadata: { requestLabel: 'assessment_question_generation', requestId },
+        onAttempt: async ({ attemptNumber: providerAttempt }) => {
+          if (providerAttempt === 1) return;
+          await prisma.aIGenerationUsage.update({
+            where: { id: reservation.usage.id },
+            data: { status: 'FAILED', reservedTokens: 0, errorCategory: 'AI_TRANSIENT_RETRY' },
+          });
+          reservation = await reserveRequestUsage({
+            db: prisma,
+            batchId: batch.id,
+            actorId: actor.id,
+            config,
+            outputBudget: requirements.requestedCount,
+            attemptNumber: providerAttempt,
+          });
+          providerRequestId = reservation.requestId;
+          await recordProviderRequestUsage({
+            prisma,
+            batchId: batch.id,
+            userId: actor.id,
+            provider: config.provider,
+            model: config.geminiModel,
+            attemptNumber: providerAttempt,
+            requestNumber: reservation.requestNumber,
+            requestId: reservation.requestId,
+            reservedTokens: reservation.reservedTokens,
+            status: 'RESERVED',
+          });
+        },
+        onFailure: async ({ error: providerError, requestDurationMs }) => {
+          if (!reservation?.usage?.id) return;
+          const status = providerError.code === AI_PROVIDER_ERROR_CODES.TIMEOUT ? 'TIMED_OUT'
+            : providerError.code === AI_PROVIDER_ERROR_CODES.RATE_LIMITED || providerError.code === AI_PROVIDER_ERROR_CODES.QUOTA_EXHAUSTED ? 'RATE_LIMITED'
+              : 'FAILED';
+          await prisma.aIGenerationUsage.update({
+            where: { id: reservation.usage.id },
+            data: { status, reservedTokens: 0, errorCategory: providerError.code, requestDurationMs },
+          });
+          if (status === 'TIMED_OUT') providerError.usageRecorded = true;
+        },
       });
       await recordProviderRequestUsage({
         prisma,
@@ -259,6 +323,9 @@ async function generateQuestions({
         requestId: providerRequestId,
         reservedTokens: reservation.reservedTokens,
         status: 'RESERVED',
+      }).catch((error) => {
+        error.usageRecorded = true;
+        throw error;
       });
       providerResult = await providerRequest;
       candidates = validateBatchCandidates(providerResult.content?.questions, requirements).candidates;
@@ -277,10 +344,14 @@ async function generateQuestions({
       break;
     } catch (error) {
       const safeError = sanitizeProviderError(error);
+      safeError.origin = error?.origin === 'gemini' ? 'gemini' : 'ai_generation';
+      safeError.operation = operation;
+      safeError.requestId = requestId;
+      logProviderFailure(error, { model: config.geminiModel, attemptNumber, requestId, operation });
       generationError = safeError;
-      if (reservation?.usage?.id) {
+      if (reservation?.usage?.id && !error?.usageRecorded) {
         await prisma.aIGenerationUsage.updateMany({
-          where: { batchId: batch.id, requestId: reservation.requestId, status: 'RESERVED' },
+          where: { id: reservation.usage.id, status: 'RESERVED' },
           data: {
             status: safeError.code === AI_PROVIDER_ERROR_CODES.TIMEOUT ? 'TIMED_OUT'
               : safeError.code === AI_PROVIDER_ERROR_CODES.RATE_LIMITED || safeError.code === AI_PROVIDER_ERROR_CODES.QUOTA_EXHAUSTED ? 'RATE_LIMITED'
@@ -291,7 +362,7 @@ async function generateQuestions({
         }).catch(() => {});
       }
       reservation = null;
-      if (!safeError.retryable || attemptNumber > config.retryLimit) break;
+      break;
     }
   }
   if (generationError) {

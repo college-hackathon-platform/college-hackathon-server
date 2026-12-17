@@ -102,11 +102,15 @@ function deriveRequirementsFromNaturalLanguage(request, limits = {}) {
       explicitCount += typeDistribution[type];
     }
   }
-  if (!explicitCount) typeDistribution.SINGLE_CHOICE = requestedCount;
-  else if (explicitCount !== requestedCount) {
-    const error = new Error('Question type counts found in the natural-language request do not add up to its requested count.');
+  if (!explicitCount) {
+    typeDistribution.SINGLE_CHOICE = requestedCount;
+  } else if (explicitCount > requestedCount) {
+    const error = new Error('Question type counts found in the natural-language request exceed its requested count.');
     error.statusCode = 422;
     throw error;
+  } else {
+    // Distribute any remaining unspecified questions to the default type.
+    typeDistribution.SINGLE_CHOICE += requestedCount - explicitCount;
   }
   const subject = request.match(/\b(?:for|in|about)\s+([A-Za-z][A-Za-z0-9 &+#.-]{1,80})/i)?.[1]?.trim() || 'General subject';
   const topic = request.match(/\bcovering\s+([^.;]{1,300})/i)?.[1]?.trim();

@@ -63,6 +63,7 @@ function makeFakePrisma({
   const client = {
     state,
     $queryRaw: async () => [],
+    $executeRaw: async () => 1,
     $transaction: async (fn) => fn(client),
     aIGenerationBatch: {
       findFirst: async ({ where }) => {

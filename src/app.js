@@ -1,4 +1,5 @@
 const express = require('express');
+const { randomUUID } = require('node:crypto');
 const helmet = require('helmet');
 const cors = require('cors');
 const cookieParser = require('cookie-parser');
@@ -33,9 +34,16 @@ app.use(
     },
     credentials: true,
     methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'X-Refresh-Token', 'Origin', 'Idempotency-Key'],
+    allowedHeaders: ['Content-Type', 'Authorization', 'X-Refresh-Token', 'Origin', 'Idempotency-Key', 'X-Request-ID'],
+    exposedHeaders: ['X-Request-ID'],
   }),
 );
+app.use((req, res, next) => {
+  const requestId = randomUUID();
+  req.requestId = requestId;
+  res.setHeader('X-Request-ID', requestId);
+  next();
+});
 app.use(express.json({ limit: '1mb' }));
 app.use(cookieParser());
 

@@ -58,15 +58,19 @@ async function runCustomCode(actor, contestId, problemId, payload) {
     throw httpError(422, 'Programming language is required.');
   }
 
-  const problem = await prisma.codingProblem.findUnique({
-    where: { id: problemId },
-    include: { testCases: { where: { isSample: true }, orderBy: { position: 'asc' } } },
-  });
-
-  if (!problem) throw httpError(404, 'Problem not found in this contest.');
-  if (!problem.contestId || problem.contestId !== contestId) {
-    throw httpError(404, 'Problem not found in this contest.');
-  }
+  const [problem, contest, registration, participant] = await Promise.all([
+    prisma.codingProblem.findUnique({ where: { id: problemId }, include: { testCases: { where: { isSample: true }, orderBy: { position: 'asc' } } } }),
+    prisma.codingContest.findUnique({ where: { id: contestId }, select: { status: true, startsAt: true, endsAt: true, allowedLanguages: true } }),
+    prisma.codingRegistration.findUnique({ where: { contestId_userId: { contestId, userId: actor.id } }, select: { status: true } }),
+    prisma.codingContestParticipant.findUnique({ where: { contestId_userId: { contestId, userId: actor.id } }, select: { startedAt: true } }),
+  ]);
+  if (!contest || !problem || problem.contestId !== contestId) throw httpError(404, 'Problem not found in this contest.');
+  if (contest.status !== 'PUBLISHED' && contest.status !== 'PAUSED') throw httpError(409, 'Contest is not accepting code runs.');
+  if (contest.startsAt && contest.startsAt > new Date()) throw httpError(409, 'Contest has not started yet.');
+  if (contest.endsAt && contest.endsAt <= new Date()) throw httpError(409, 'Contest has ended.');
+  if (registration?.status !== 'APPROVED') throw httpError(403, 'Approved registration is required to run code.');
+  if (!participant?.startedAt) throw httpError(409, 'Start the contest before running code.');
+  if ((problem.languages?.length && !problem.languages.map((item) => item.toLowerCase()).includes(language.toLowerCase())) || (contest.allowedLanguages?.length && !contest.allowedLanguages.includes(language.toLowerCase()))) throw httpError(422, 'This programming language is not allowed for this problem.');
 
   const timeLimitMs = problem.timeLimitMs || 2000;
   const memoryLimitKb = problem.memoryLimitKb || 262144;
@@ -160,21 +164,24 @@ async function submitSolution(actor, contestId, problemId, payload) {
     }
 
     // Check registration
-    const registration = await tx.codingContestRegistration.findUnique({
+    const registration = await tx.codingRegistration.findUnique({
       where: { contestId_userId: { contestId, userId: actor.id } },
     });
 
-    if (!registration || !['APPROVED', 'PENDING'].includes(registration.status)) {
-      throw httpError(403, 'You are not registered for this contest.');
+    if (!registration || registration.status !== 'APPROVED') {
+      throw httpError(403, 'An approved contest registration is required for submission.');
     }
-
-    // Check attempt limit
+    const participant = await tx.codingContestParticipant.findUnique({ where: { contestId_userId: { contestId, userId: actor.id } }, select: { id: true, startedAt: true } });
+    if (!participant?.startedAt) throw httpError(409, 'Start the contest before submitting a solution.');
     const problem = await tx.codingProblem.findUnique({
       where: { id: problemId },
       include: { testCases: { orderBy: { position: 'asc' } } },
     });
 
-    if (!problem) throw httpError(404, 'Problem not found in this contest.');
+    if (!problem || problem.contestId !== contestId) throw httpError(404, 'Problem not found in this contest.');
+    if ((problem.languages?.length && !problem.languages.map((item) => item.toLowerCase()).includes(language.toLowerCase())) || (contest.allowedLanguages?.length && !contest.allowedLanguages.includes(language.toLowerCase()))) {
+      throw httpError(422, 'This programming language is not allowed for this problem.');
+    }
 
     const submissionCount = await tx.codingContestSubmission.count({
       where: { contestId, problemId, userId: actor.id },
@@ -190,7 +197,7 @@ async function submitSolution(actor, contestId, problemId, payload) {
         contestId,
         problemId,
         userId: actor.id,
-        participantId: registration.id,
+        participantId: participant.id,
         language,
         sourceCode,
         verdict: 'QUEUED',
@@ -232,12 +239,13 @@ async function getSubmissionStatus(actor, submissionId) {
   });
 
   if (!submission) throw httpError(404, 'Submission not found.');
-
-  // Authorization check
-  if (actor.role !== 'ADMIN' && submission.userId !== actor.id) {
-    throw httpError(403, 'You do not have permission to view this submission.');
+  if (actor.role === 'FACULTY') {
+    const contest = await prisma.codingContest.findUnique({ where: { id: submission.contestId }, select: { creatorId: true, assignment: { select: { facultyId: true } } } });
+    if (!contest || (contest.creatorId !== actor.id && contest.assignment?.facultyId !== actor.id)) throw httpError(403, 'You do not have permission to view this submission.');
+  } else if (actor.role !== 'ADMIN' && submission.userId !== actor.id) throw httpError(403, 'You do not have permission to view this submission.');
+  if (actor.role === 'STUDENT') {
+    return { id: submission.id, contestId: submission.contestId, problemId: submission.problemId, problem: submission.problem, language: submission.language, verdict: submission.verdict, score: Number(submission.score), passedTestCases: submission.passedTestCases, totalTestCases: submission.totalTestCases, executionTimeMs: submission.executionTimeMs, memoryUsedKb: submission.memoryUsedKb, compileOutput: submission.compileOutput, createdAt: submission.createdAt, judgedAt: submission.judgedAt };
   }
-
   return submission;
 }
 

@@ -253,7 +253,7 @@ test('assessment lifecycle and enrollment integration', { skip: !integrationEnab
 
     await t.test('copies short-answer matching policy from a question bank into the assessment snapshot', async () => {
       const bank = await prisma.questionBank.create({
-        data: { ownerId: admin.id, name: `Grading test bank ${suffix}` },
+        data: { ownerId: admin.id, name: `Grading test bank ${suffix}`, visibility: 'SHARED' },
         select: { id: true },
       });
       questionBankIds.push(bank.id);
@@ -268,7 +268,7 @@ test('assessment lifecycle and enrollment integration', { skip: !integrationEnab
       });
       const assessment = await createAssessment(admin.id);
       const snapshot = await assessmentQuestionService.createAssessmentQuestion(
-        admin.id,
+        admin,
         assessment.id,
         { questionBankQuestionId: bankQuestion.id },
       );
@@ -281,7 +281,7 @@ test('assessment lifecycle and enrollment integration', { skip: !integrationEnab
         options: [{ text: 'exact answer', isCorrect: true }],
       });
       const defaultedSnapshot = await assessmentQuestionService.createAssessmentQuestion(
-        admin.id,
+        admin,
         assessment.id,
         { questionBankQuestionId: defaultedBankQuestion.id },
       );

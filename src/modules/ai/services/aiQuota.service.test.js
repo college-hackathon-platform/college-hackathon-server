@@ -8,6 +8,7 @@ function fakePrisma(existingUsage = [], requestNumber = 0) {
   const state = { usage: [...existingUsage], requestNumber };
   const tx = {
     async $queryRaw() { },
+    async $executeRaw() { return 1; },
     aIGenerationUsage: {
       async findMany() { return state.usage; },
       async findFirst() { return state.requestNumber ? { requestNumber: state.requestNumber } : null; },

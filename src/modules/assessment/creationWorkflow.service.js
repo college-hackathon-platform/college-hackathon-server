@@ -11,6 +11,14 @@ const assignmentSchema = z.object({
   deadline: z.iso.datetime().transform(v => new Date(v)).nullable().optional(),
 }).strict();
 const actionSchema = z.object({ action: z.enum(['ACCEPT', 'DECLINE', 'SUBMIT', 'APPROVE', 'REJECT', 'REQUEST_CHANGES', 'CANCEL', 'REASSIGN']), note: text.optional(), facultyId: id.optional() }).strict();
+const listAssignmentsSchema = z.object({
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(200).default(200),
+  search: z.string().trim().max(100).optional().default(''),
+  moduleType: z.enum(['ASSESSMENT', 'CODING_CONTEST']).optional(),
+  status: z.enum(['PENDING', 'ACCEPTED', 'DECLINED', 'IN_PROGRESS', 'SUBMITTED', 'APPROVED', 'REJECTED', 'CANCELLED']).optional(),
+  facultyId: id.optional(),
+}).strict();
 function audit(tx, actor, resourceType, resourceId, action, details = {}) {
   return tx.managementAudit.create({ data: { actorId: actor.id, resourceType, resourceId, action, details } });
 }
@@ -22,17 +30,34 @@ const include = {
     select: { id: true, name: true, email: true, status: true },
   },
 };
-async function list(actor) {
-  return prisma.creationAssignment.findMany({
-    where: actor.role === 'ADMIN' ? {} : { facultyId: actor.id },
-    include: {
-      ...include,
-      targetAssessment: { select: { id: true, title: true, status: true } },
-      targetContest: { select: { id: true, title: true, status: true } },
-    },
-    orderBy: { updatedAt: 'desc' },
-    take: 200,
-  });
+async function list(actor, filters = {}) {
+  const { page, limit, search, moduleType, status, facultyId } = listAssignmentsSchema.parse(filters);
+  const where = actor.role === 'ADMIN' ? {} : { facultyId: actor.id };
+  if (actor.role === 'ADMIN' && facultyId) where.facultyId = facultyId;
+  if (moduleType) where.moduleType = moduleType;
+  if (status) where.status = status;
+  if (search) {
+    where.OR = [
+      { title: { contains: search, mode: 'insensitive' } },
+      { faculty: { name: { contains: search, mode: 'insensitive' } } },
+      { faculty: { email: { contains: search, mode: 'insensitive' } } },
+    ];
+  }
+  const [items, total] = await Promise.all([
+    prisma.creationAssignment.findMany({
+      where,
+      include: {
+        ...include,
+        targetAssessment: { select: { id: true, title: true, status: true } },
+        targetContest: { select: { id: true, title: true, status: true } },
+      },
+      orderBy: { updatedAt: 'desc' },
+      skip: (page - 1) * limit,
+      take: limit,
+    }),
+    prisma.creationAssignment.count({ where }),
+  ]);
+  return { items, pagination: { page, limit, total, totalPages: Math.ceil(total / limit) } };
 }
 
 async function getById(actor, assignmentId) {
@@ -70,7 +95,7 @@ async function action(actor, assignmentId, input) {
     if (!item) throw httpError(404, 'Assignment not found.');
     const admin = actor.role === 'ADMIN';
     if (admin ? ['ACCEPT', 'DECLINE', 'SUBMIT'].includes(command) : !['ACCEPT', 'DECLINE', 'SUBMIT'].includes(command)) throw httpError(403, 'Action is not permitted for your role.');
-    const allowed = { ACCEPT: ['PENDING'], DECLINE: ['PENDING'], SUBMIT: ['IN_PROGRESS', 'REJECTED'], APPROVE: ['SUBMITTED'], REJECT: ['SUBMITTED'], REQUEST_CHANGES: ['SUBMITTED'], CANCEL: ['PENDING', 'ACCEPTED', 'IN_PROGRESS', 'SUBMITTED', 'REJECTED', 'DECLINED'], REASSIGN: ['PENDING', 'ACCEPTED', 'IN_PROGRESS', 'REJECTED', 'DECLINED'] };
+    const allowed = { ACCEPT: ['PENDING'], DECLINE: ['PENDING'], SUBMIT: ['ACCEPTED', 'IN_PROGRESS', 'REJECTED'], APPROVE: ['SUBMITTED'], REJECT: ['SUBMITTED'], REQUEST_CHANGES: ['SUBMITTED'], CANCEL: ['PENDING', 'ACCEPTED', 'IN_PROGRESS', 'SUBMITTED', 'REJECTED', 'DECLINED'], REASSIGN: ['PENDING', 'ACCEPTED', 'IN_PROGRESS', 'REJECTED', 'DECLINED'] };
     if (!allowed[command].includes(item.status)) throw httpError(409, `Cannot ${command.toLowerCase()} a ${item.status} assignment.`);
     const next = { ACCEPT: 'ACCEPTED', DECLINE: 'DECLINED', SUBMIT: 'SUBMITTED', APPROVE: 'APPROVED', REJECT: 'REJECTED', REQUEST_CHANGES: 'REJECTED', CANCEL: 'CANCELLED', REASSIGN: 'PENDING' }[command];
     const data = { status: next };
@@ -107,4 +132,4 @@ async function action(actor, assignmentId, input) {
     return updated;
   }, { isolationLevel: 'Serializable', timeout: 15000 });
 }
-module.exports = { list, getById, create, action, audit, activeFaculty, assignmentSchema, actionSchema };
+module.exports = { list, getById, create, action, audit, activeFaculty, assignmentSchema, actionSchema, listAssignmentsSchema };

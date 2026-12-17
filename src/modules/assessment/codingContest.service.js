@@ -6,6 +6,7 @@ const { audit } = require('./creationWorkflow.service');
 const uuidSchema = z.string().uuid();
 const decimalScore = z.number().finite().min(0).max(99999.99);
 const positiveMarks = decimalScore.refine((v) => v > 0, 'Marks must be positive.');
+const registrationApprovalModeSchema = z.enum(['MANUAL', 'AUTOMATIC']);
 
 const createContestSchema = z.object({
   title: z.string().trim().min(3, 'Title must be at least 3 characters.').max(180),
@@ -18,6 +19,8 @@ const createContestSchema = z.object({
   allowedLanguages: z.array(z.string().trim().toLowerCase()).min(1, 'Select at least one allowed programming language.').default(['javascript', 'python', 'cpp', 'java']),
   scoringConfig: z.record(z.string(), z.any()).optional().default({}),
   maxProblems: z.number().int().min(1).max(50).optional().default(10),
+  registrationApprovalMode: registrationApprovalModeSchema.optional(),
+  requiresApproval: z.boolean().optional(),
 }).strict().superRefine((val, ctx) => {
   if (val.startsAt && val.endsAt && val.endsAt <= val.startsAt) {
     ctx.addIssue({ code: 'custom', path: ['endsAt'], message: 'End time must be after start time.' });
@@ -34,6 +37,8 @@ const updateContestSchema = z.object({
   allowedLanguages: z.array(z.string().trim().toLowerCase()).min(1).optional(),
   scoringConfig: z.record(z.string(), z.any()).optional(),
   maxProblems: z.number().int().min(1).max(50).optional(),
+  registrationApprovalMode: registrationApprovalModeSchema.optional(),
+  requiresApproval: z.boolean().optional(),
 }).strict().superRefine((val, ctx) => {
   if (val.startsAt && val.endsAt && val.endsAt <= val.startsAt) {
     ctx.addIssue({ code: 'custom', path: ['endsAt'], message: 'End time must be after start time.' });
@@ -141,10 +146,18 @@ async function getContestWithAccess(db, contestId, actorInput, { requireEditable
   return contest;
 }
 
+function resolveApprovalFields(input) {
+  const mode = input.registrationApprovalMode
+    || (input.requiresApproval === undefined ? undefined : (input.requiresApproval ? 'MANUAL' : 'AUTOMATIC'));
+  if (!mode) return {};
+  return { registrationApprovalMode: mode, requiresApproval: mode === 'MANUAL' };
+}
+
 async function createContest(actorInput, payload) {
   const actor = normalizeActor(actorInput);
   const validated = createContestSchema.parse(payload);
-  const { assignmentId, ...contestData } = validated;
+  const { assignmentId, registrationApprovalMode, requiresApproval, ...contestData } = validated;
+  const approvalFields = resolveApprovalFields(validated);
 
   return prisma.$transaction(async (tx) => {
     let linkedAssignment = null;
@@ -173,6 +186,7 @@ async function createContest(actorInput, payload) {
     const contest = await tx.codingContest.create({
       data: {
         ...contestData,
+        ...approvalFields,
         creatorId: actor.id,
         assignmentId: linkedAssignment ? linkedAssignment.id : null,
         status: 'DRAFT',
@@ -258,9 +272,9 @@ async function getContest(actorInput, contestId) {
   if (actor.role === 'STUDENT') {
     return {
       ...contest,
-      problems: contest.problems.map((problem) => ({
+      problems: (contest.problems || []).map((problem) => ({
         ...problem,
-        testCases: problem.testCases.filter((tc) => tc.isSample),
+        testCases: (problem.testCases || []).filter((tc) => tc.isSample).map(({ expectedOutput, ...tc }) => tc),
       })),
     };
   }
@@ -271,13 +285,15 @@ async function getContest(actorInput, contestId) {
 async function updateContest(actorInput, contestId, payload) {
   const actor = normalizeActor(actorInput);
   const validated = updateContestSchema.parse(payload);
+  const { registrationApprovalMode, requiresApproval, ...contestData } = validated;
+  const data = { ...contestData, ...resolveApprovalFields(validated) };
 
   return prisma.$transaction(async (tx) => {
     const existing = await getContestWithAccess(tx, contestId, actor, { requireEditable: true });
 
     const updated = await tx.codingContest.update({
       where: { id: contestId },
-      data: validated,
+      data,
       include: {
         creator: { select: { id: true, name: true, email: true } },
         problems: { include: { testCases: true } },
@@ -482,6 +498,122 @@ async function deleteTestCase(actorInput, contestId, problemId, testCaseId) {
 
     await tx.codingTestCase.delete({ where: { id: testCaseId } });
     return { deleted: true };
+  }, { isolationLevel: 'Serializable' });
+}
+
+const addQuestionsFromBankSchema = z.object({
+  questionIds: z.array(z.string().uuid()).min(1, 'Select at least one question.').max(50),
+  marksOverride: z.number().finite().min(0).max(99999.99).optional(),
+});
+
+async function addQuestionsFromBank(actorInput, contestId, payload) {
+  const actor = normalizeActor(actorInput);
+  const validated = addQuestionsFromBankSchema.parse(payload);
+  uuidSchema.parse(contestId);
+
+  return prisma.$transaction(async (tx) => {
+    const contest = await getContestWithAccess(tx, contestId, actor, { requireEditable: true });
+
+    if (new Set(validated.questionIds).size !== validated.questionIds.length) throw httpError(422, 'Duplicate question selections are not allowed.');
+    const currentCount = await tx.codingProblem.count({ where: { contestId } });
+    if (currentCount + validated.questionIds.length > contest.maxProblems) {
+      throw httpError(
+        422,
+        `Adding ${validated.questionIds.length} questions would exceed the contest limit of ${contest.maxProblems} problems (${currentCount} already attached).`,
+      );
+    }
+
+    const questions = await tx.codingQuestion.findMany({
+      where: { id: { in: validated.questionIds }, status: { in: ['READY', 'PUBLISHED'] }, ...(actor.role === 'ADMIN' ? {} : { OR: [{ createdById: null }, { createdById: actor.id }] }) },
+      include: {
+        tags: { include: { tag: { select: { id: true, name: true, slug: true } } } },
+        testCases: { orderBy: { position: 'asc' } },
+      },
+    });
+
+    if (questions.length !== new Set(validated.questionIds).size) {
+      throw httpError(404, 'One or more selected questions were not found or are not available for use.');
+    }
+    const orderedQuestions = validated.questionIds.map((qid) => questions.find((q) => q.id === qid)).filter(Boolean);
+    if (orderedQuestions.length !== validated.questionIds.length) throw httpError(409, 'Duplicate question selections are not allowed.');
+
+    const existingLinks = await tx.codingProblem.findMany({
+      where: {
+        contestId,
+        codingQuestionId: { in: validated.questionIds },
+      },
+      select: { codingQuestionId: true },
+    });
+    const alreadyAttached = new Set(existingLinks.map((p) => p.codingQuestionId));
+    const duplicates = validated.questionIds.filter((id) => alreadyAttached.has(id));
+    if (duplicates.length > 0) {
+      throw httpError(409, `The following questions are already attached to this contest: ${duplicates.join(', ')}.`);
+    }
+
+    const maxPos = await tx.codingProblem.aggregate({
+      where: { contestId },
+      _max: { position: true },
+    });
+    let position = (maxPos._max.position || 0) + 1;
+
+    const createdProblems = [];
+    for (const question of orderedQuestions) {
+      const problem = await tx.codingProblem.create({
+        data: {
+          contestId,
+          position: position++,
+          title: question.title,
+          statement: question.statement,
+          inputFormat: question.inputFormat || null,
+          outputFormat: question.outputFormat || null,
+          constraints: question.constraints || null,
+          difficulty: question.difficulty,
+          marks: validated.marksOverride !== undefined ? validated.marksOverride : 10,
+          languages: question.supportedLanguages,
+          examples: [],
+          topics: question.tags.map((link) => link.tag.name),
+          timeLimitMs: question.timeLimitMs,
+          memoryLimitKb: question.memoryLimitKb,
+          comparisonMode: question.comparisonMode,
+          codingQuestionId: question.id,
+          codingQuestionVersionId: null,
+          snapshot: {
+            title: question.title,
+            difficulty: question.difficulty,
+            statement: question.statement,
+            inputFormat: question.inputFormat,
+            outputFormat: question.outputFormat,
+            constraints: question.constraints,
+            timeLimitMs: question.timeLimitMs,
+            memoryLimitKb: question.memoryLimitKb,
+            supportedLanguages: question.supportedLanguages,
+            comparisonMode: question.comparisonMode,
+          },
+          testCases: {
+            create: question.testCases.map((tc, idx) => ({
+              position: idx + 1,
+              input: tc.input,
+              expectedOutput: tc.expectedOutput,
+              isSample: tc.isSample,
+              weight: tc.weight,
+            })),
+          },
+        },
+        include: {
+          testCases: { orderBy: { position: 'asc' } },
+        },
+      });
+
+      await audit(tx, actor, 'CODING_PROBLEM', problem.id, 'ATTACH_FROM_BANK', {
+        contestId,
+        questionId: question.id,
+        title: question.title,
+      });
+
+      createdProblems.push(problem);
+    }
+
+    return createdProblems;
   }, { isolationLevel: 'Serializable' });
 }
 
@@ -731,6 +863,7 @@ module.exports = {
   addTestCase,
   updateTestCase,
   deleteTestCase,
+  addQuestionsFromBank,
   submitContestForReview,
   reviewContest,
   updateContestStatus,

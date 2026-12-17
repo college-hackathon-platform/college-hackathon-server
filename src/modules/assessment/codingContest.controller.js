@@ -76,6 +76,15 @@ const removeProblem = asyncController(async (req) => {
   };
 });
 
+const attachQuestionsFromBank = asyncController(async (req) => {
+  const problems = await codingContestService.addQuestionsFromBank(req.user, req.params.contestId, req.body);
+  return {
+    statusCode: 201,
+    message: 'Approved question-bank items attached to the contest.',
+    data: { problems },
+  };
+});
+
 const addTestCase = asyncController(async (req) => {
   const testCase = await codingContestService.addTestCase(req.user, req.params.contestId, req.params.problemId, req.body);
   return {
@@ -167,7 +176,7 @@ const getQuestionBankQuestions = asyncController(async (req) => {
 });
 
 const registerForContest = asyncController(async (req) => {
-  const registration = await codingRegistrationService.registerStudent(req.user, req.params.contestId);
+  const registration = await codingRegistrationService.registerStudent(req.user, req.params.contestId, req.body || {});
   return {
     statusCode: 201,
     message: 'Successfully registered for the contest.',
@@ -238,6 +247,7 @@ module.exports = {
   addProblem,
   updateProblem,
   removeProblem,
+  attachQuestionsFromBank,
   addTestCase,
   updateTestCase,
   removeTestCase,
