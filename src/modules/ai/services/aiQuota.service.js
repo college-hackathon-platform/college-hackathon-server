@@ -26,7 +26,7 @@ async function reserveGenerationQuota({
   }
   try {
     return await prisma.$transaction(async (tx) => {
-      await tx.$queryRaw`SELECT pg_advisory_xact_lock(hashtext(${userId}))`;
+      await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${userId}))`;
       const startDay = utcDayStart(now);
       const startMonth = utcMonthStart(now);
       const usageRows = await tx.aIGenerationUsage.findMany({

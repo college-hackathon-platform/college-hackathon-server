@@ -36,6 +36,11 @@ enum EventMode {
   HYBRID
 }
 
+enum RegistrationApprovalMode {
+  MANUAL
+  AUTOMATIC
+}
+
 enum TeamStatus {
   ACTIVE
   ARCHIVED
@@ -578,7 +583,10 @@ model CodingContest {
   eligibleBranches String[]            @default([])
   eligibleBatches  String[]            @default([])
   eligibleYears    Int[]               @default([])
+  // Kept for backward compatibility; registrationApprovalMode is the
+  // canonical setting. MANUAL <=> requiresApproval=true.
   requiresApproval Boolean             @default(false)
+  registrationApprovalMode RegistrationApprovalMode @default(AUTOMATIC)
   rulesVersion      String             @default("v1") @db.VarChar(40)
   maxAttempts      Int                 @default(1)
   negativeMarking  Boolean             @default(false)
@@ -715,6 +723,21 @@ model CodingContestSubmission {
   @@index([verdict])
 }
 
+model StudentProfile {
+  id            String   @id @default(uuid()) @db.Uuid
+  userId        String   @unique @db.Uuid
+  displayName   String?  @db.VarChar(255)
+  bio           String?  @db.VarChar(1000)
+  branch        String?  @db.VarChar(100)
+  batch         String?  @db.VarChar(40)
+  graduationYear Int?
+  skills        String[] @default([])
+  interests     String[] @default([])
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  user          User     @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
 model PlatformSettings {
   id                  String         @id @default("default") @db.VarChar(36)
   platformName        String         @default("College Hackathon Platform") @db.VarChar(180)
@@ -768,6 +791,7 @@ model User {
   reviewedCodingRegistrations            CodingRegistration[]            @relation("CodingRegistrationReviewer")
   codingInstructionAcceptances           CodingInstructionAcceptance[]   @relation("CodingInstructionAcceptor")
   codingViolations                       CodingContestViolation[]        @relation("CodingViolationUser")
+  studentProfile                         StudentProfile?
   createdCodingImportJobs                CodingImportJob[]               @relation("CodingImportCreator")
   aiGenerationBatches                    AIGenerationBatch[]              @relation("AIGenerationCreator")
   aiGenerationUsage                       AIGenerationUsage[]              @relation("AIGenerationUsageUser")
@@ -796,6 +820,10 @@ model Event {
   registrationEndDate   DateTime?
   venue                 String?     @db.VarChar(255)
   registrationCapacity  Int?
+  // MANUAL preserves the historical behaviour: registrations stay SUBMITTED
+  // until an Admin confirms them. AUTOMATIC confirms eligible registrations
+  // in the same transaction that persists them.
+  registrationApprovalMode RegistrationApprovalMode @default(MANUAL)
   minTeamSize           Int         @default(1)
   maxTeamSize           Int         @default(1)
   eligibility           String?     @db.VarChar(1000)

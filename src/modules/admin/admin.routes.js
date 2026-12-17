@@ -10,6 +10,7 @@ const evaluatorController = require('./evaluatorManagement.controller');
 const platformSettingsController = require('./platformSettings.controller');
 const analyticsController = require('./analytics/analytics.controller');
 const assessmentAnalyticsController = require('./assessmentAnalytics.controller');
+const activityAnalyticsController = require('../assessment/activityAnalytics.controller');
 const assessmentController = require('../assessment/assessment.controller');
 const assessmentEnrollmentController = require('../assessment/assessment.enrollment.controller');
 const questionBankController = require('../assessment/questionBank.controller');
@@ -20,6 +21,7 @@ const codingContestController = require('../assessment/codingContest.controller'
 const codingQuestionBankController = require('../assessment/codingQuestionBank.controller');
 const codingRegistrationController = require('../assessment/codingRegistration.controller');
 const codingSubmissionController = require('../assessment/codingSubmission.controller');
+const codingSecurityController = require('../assessment/codingSecurity.controller');
 const multer = require('multer');
 const rateLimit = require('express-rate-limit');
 
@@ -102,6 +104,7 @@ router.get('/coding-contests/:contestId', codingContestController.getById);
 router.patch('/coding-contests/:contestId', codingContestController.update);
 router.delete('/coding-contests/:contestId', codingContestController.remove);
 router.post('/coding-contests/:contestId/problems', codingContestController.addProblem);
+router.post('/coding-contests/:contestId/problems/from-question-bank', codingContestController.attachQuestionsFromBank);
 router.patch('/coding-contests/:contestId/problems/:problemId', codingContestController.updateProblem);
 router.delete('/coding-contests/:contestId/problems/:problemId', codingContestController.removeProblem);
 router.post('/coding-contests/:contestId/problems/:problemId/test-cases', codingContestController.addTestCase);
@@ -117,6 +120,7 @@ router.get('/coding-contests/:contestId/registrations', codingRegistrationContro
 router.patch('/coding-contests/:contestId/registrations/:registrationId/review', codingRegistrationController.reviewRegistration);
 router.get('/coding-contests/:contestId/registrations/analytics', codingRegistrationController.getRegistrationAnalytics);
 router.get('/coding-contests/:contestId/leaderboard', codingContestController.getContestLeaderboard);
+router.get('/coding-contests/:contestId/security-events', codingSecurityController.getViolations);
 
 router.get('/coding-questions', codingQuestionBankController.listQuestions);
 router.get('/coding-questions/:questionId', codingQuestionBankController.getQuestion);
@@ -144,6 +148,9 @@ router.patch('/settings', platformSettingsController.updateSettings);
 router.get('/analytics/metadata', analyticsController.getMetadata);
 router.get('/analytics/overview', analyticsController.getOverview);
 router.get('/assessment-analytics/overview', assessmentAnalyticsController.getOverview);
+router.get('/item-analytics/items', activityAnalyticsController.listAnalyticsItems);
+router.get('/item-analytics/assessments/:assessmentId', activityAnalyticsController.getAssessment);
+router.get('/item-analytics/coding-contests/:contestId', activityAnalyticsController.getContest);
 router.get('/analytics/users', analyticsController.getUsers);
 router.get('/analytics/events', analyticsController.getEvents);
 router.get('/analytics/teams-registrations', analyticsController.getTeamsRegistrations);

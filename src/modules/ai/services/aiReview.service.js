@@ -622,32 +622,73 @@ async function regenerateCandidate({ actor, batchId, candidateId, payload, prism
       status: 'RESERVED',
     });
 
+    let usage = reservation;
+    let providerRequestId = reservation.requestId;
     providerResult = await provider.generateStructured({
       model: config.geminiModel,
       prompt,
       schema: QUESTION_OUTPUT_SCHEMA,
       maxOutputTokens: 2048,
       timeoutMs: config.timeoutMs,
-      retryLimit: 0,
+      retryLimit: config.retryLimit,
       metadata: { requestLabel: 'candidate_regeneration' },
+      onAttempt: async ({ attemptNumber }) => {
+        if (attemptNumber === 1) return;
+        usage = await reserveGenerationQuota({
+          prisma,
+          batchId,
+          userId: actor.id,
+          provider: config.provider,
+          model: config.geminiModel,
+          requestedTokens: 2000,
+          dailyLimit: config.dailyQuotaTokens,
+          monthlyLimit: config.monthlyQuotaTokens,
+        });
+        providerRequestId = usage.requestId;
+        await recordProviderRequestUsage({
+          prisma,
+          batchId,
+          userId: actor.id,
+          provider: config.provider,
+          model: config.geminiModel,
+          attemptNumber,
+          requestNumber: usage.requestNumber,
+          requestId: usage.requestId,
+          reservedTokens: usage.reservedTokens,
+          status: 'RESERVED',
+        });
+      },
+      onFailure: async ({ error: providerError, requestDurationMs }) => {
+        if (!usage?.usage?.id) return;
+        const status = providerError.code === AI_PROVIDER_ERROR_CODES.TIMEOUT ? 'TIMED_OUT'
+          : providerError.code === AI_PROVIDER_ERROR_CODES.RATE_LIMITED || providerError.code === AI_PROVIDER_ERROR_CODES.QUOTA_EXHAUSTED ? 'RATE_LIMITED'
+            : 'FAILED';
+        await prisma.aIGenerationUsage.update({
+          where: { id: usage.usage.id },
+          data: { status, reservedTokens: 0, errorCategory: providerError.code, requestDurationMs },
+        });
+      },
     });
 
     await prisma.aIGenerationUsage.update({
-      where: { id: reservation.usage.id },
+      where: { id: usage.usage.id },
       data: {
         status: 'SUCCEEDED',
         inputTokens: providerResult.usage.inputTokens,
         outputTokens: providerResult.usage.outputTokens,
         totalTokens: providerResult.usage.totalTokens,
         reservedTokens: 0,
+        requestId: providerRequestId,
         requestDurationMs: providerResult.durationMs,
       },
     });
   } catch (error) {
     const safeError = sanitizeProviderError(error);
-    if (reservation?.usage?.id) {
+    safeError.origin = error?.origin === 'gemini' ? 'gemini' : 'ai_generation';
+    safeError.operation = 'candidate_regeneration';
+    if (usage?.usage?.id && !error?.usageRecorded) {
       await prisma.aIGenerationUsage.updateMany({
-        where: { batchId, requestId: reservation.requestId, status: 'RESERVED' },
+        where: { id: usage.usage.id, status: 'RESERVED' },
         data: { status: 'FAILED', reservedTokens: 0, errorCategory: safeError.code },
       }).catch(() => {});
     }

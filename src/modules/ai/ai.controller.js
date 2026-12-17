@@ -25,6 +25,9 @@ const smokeTest = asyncController(async () => {
       ? clientSafeStatusCode
       : 503;
     wrapped.errors = { code: response.code, retryable: response.retryable };
+    wrapped.statusCode = [400, 401, 403, 404, 408, 409, 422, 429].includes(wrapped.statusCode) ? wrapped.statusCode : 503;
+    wrapped.origin = 'gemini';
+    wrapped.operation = 'gemini_smoke_test';
     throw wrapped;
   }
 });

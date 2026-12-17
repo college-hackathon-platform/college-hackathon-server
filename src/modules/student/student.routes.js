@@ -6,6 +6,10 @@ const assessmentAttemptController = require('../assessment/assessment.attempt.co
 const codingContestController = require('../assessment/codingContest.controller');
 const codingRegistrationController = require('../assessment/codingRegistration.controller');
 const codingSubmissionController = require('../assessment/codingSubmission.controller');
+const studentProfileController = require('./studentProfile.controller');
+const codingSecurityController = require('../assessment/codingSecurity.controller');
+const studentActivitiesController = require('../assessment/studentActivities.controller');
+const assessmentQuestionsPublicController = require('../assessment/assessmentQuestions.public.controller');
 
 const router = express.Router();
 
@@ -17,9 +21,13 @@ router.get('/access-check', authenticate, authorizeRoles('STUDENT'), (req, res) 
 });
 
 router.use(authenticate, authorizeRoles('STUDENT'));
+router.get('/activities', studentActivitiesController.list);
+router.get('/profile', studentProfileController.get);
+router.patch('/profile', studentProfileController.update);
 router.get('/assessments', assessmentEnrollmentController.listStudentAssessments);
 router.get('/assessments/:assessmentId', assessmentEnrollmentController.getStudentAssessment);
 router.get('/assessments/:assessmentId/enrollment', assessmentEnrollmentController.getStudentEnrollment);
+router.get('/assessments/:assessmentId/problems', assessmentQuestionsPublicController.get);
 router.post('/assessments/:assessmentId/enrollment', assessmentEnrollmentController.createStudentEnrollment);
 router.get('/assessments/:assessmentId/attempts/active', assessmentAttemptController.getActiveAttempt);
 router.get('/assessments/:assessmentId/attempts', assessmentAttemptController.getAttemptHistory);
@@ -30,6 +38,11 @@ router.post('/attempts/:attemptId/submit', assessmentAttemptController.submitAtt
 
 router.get('/coding-contests', codingContestController.list);
 router.get('/coding-contests/:contestId', codingContestController.getById);
+router.get('/coding-contests/:contestId/arena', codingSecurityController.getArena);
+router.post('/coding-contests/:contestId/instructions/accept', codingSecurityController.acceptInstructions);
+router.post('/coding-contests/:contestId/start', codingSecurityController.startAttempt);
+router.get('/coding-contests/:contestId/problems/:problemId/arena', codingSecurityController.getProblem);
+router.post('/coding-contests/:contestId/security-events', codingSecurityController.recordEvent);
 router.get('/coding-contests/:contestId/result-summary', codingContestController.getResultSummary);
 router.get('/coding-contests/:contestId/submissions', codingContestController.getStudentSubmissions);
 router.post('/coding-contests/:contestId/register', codingContestController.registerForContest);

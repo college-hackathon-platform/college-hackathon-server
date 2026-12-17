@@ -32,3 +32,19 @@ test('SDK errors with nested error payloads classify unavailable models and unsu
   assert.equal(sanitizeProviderError({ status: 404, error: { message: 'model not found' } }).code, AI_PROVIDER_ERROR_CODES.UNSUPPORTED_MODEL);
   assert.equal(sanitizeProviderError({ status: 400, error: { status: 'INVALID_ARGUMENT', message: 'responseJsonSchema unsupported' } }).code, AI_PROVIDER_ERROR_CODES.UNSUPPORTED_STRUCTURED_OUTPUT);
 });
+
+test('transient upstream status codes retry, but invalid requests and credentials do not', () => {
+  for (const status of [500, 502, 503, 504]) {
+    const error = sanitizeProviderError({ status, message: 'upstream unavailable' });
+    assert.equal(error.code, AI_PROVIDER_ERROR_CODES.PROVIDER_UNAVAILABLE);
+    assert.equal(error.retryable, true);
+  }
+  assert.equal(sanitizeProviderError({ status: 401, message: 'unauthorized' }).retryable, false);
+  assert.equal(sanitizeProviderError({ status: 400, message: 'invalid request' }).retryable, false);
+});
+
+test('Gemini deadline-exceeded responses classify as retryable timeouts', () => {
+  const error = sanitizeProviderError({ status: 504, error: { status: 'DEADLINE_EXCEEDED', message: 'Deadline expired before operation could complete.' } });
+  assert.equal(error.code, AI_PROVIDER_ERROR_CODES.TIMEOUT);
+  assert.equal(error.retryable, true);
+});

@@ -33,7 +33,11 @@ function safeGenerationError(error) {
   }
   if (error?.code === 'AI_QUOTA_CONCURRENT_REQUEST') throw httpError(409, error.message, { code: error.code });
   const safe = sanitizeProviderError(error).toSafeJSON();
-  throw httpError(503, safe.message, { code: safe.code, retryable: safe.retryable });
+  const normalized = httpError(503, safe.message, { code: safe.code, retryable: safe.retryable });
+  normalized.origin = 'gemini';
+  normalized.operation = 'assessment_question_generation';
+  normalized.requestId = error?.requestId || null;
+  throw normalized;
 }
 
 const generate = asyncController(async (req) => {

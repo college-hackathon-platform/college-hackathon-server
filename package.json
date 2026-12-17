@@ -9,9 +9,11 @@
     "test:ai": "node --test src/modules/ai/*.test.js src/modules/ai/**/*.test.js",
     "test:ai:usage": "node --test src/modules/ai/services/aiUsage.service.test.js",
     "test:ai:generation": "node --test src/modules/ai/services/aiGeneration.validation.test.js src/modules/ai/services/aiQuota.service.test.js",
+    "test:integration": "node scripts/run-assessment-integration-tests.js",
+    "test:all": "node --test --test-concurrency=1 src/**/*.test.js",
     "ai:smoke-test": "node scripts/ai-smoke-test.js",
     "seed:admin": "node prisma/seed-admin.js",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "test": "node --test --test-concurrency=1 \"src/**/*.test.js\""
   },
   "keywords": [],
   "author": "",

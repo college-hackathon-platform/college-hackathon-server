@@ -2,11 +2,11 @@ const creationWorkflowService = require('./creationWorkflow.service');
 const { asyncController } = require('./assessment.http');
 
 const list = asyncController(async (req) => {
-  const items = await creationWorkflowService.list(req.user);
+  const { items, pagination } = await creationWorkflowService.list(req.user, req.query);
   return {
     statusCode: 200,
     message: 'Creation assignments retrieved successfully.',
-    data: { items },
+    data: { items, pagination },
   };
 });
 

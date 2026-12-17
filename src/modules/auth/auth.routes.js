@@ -25,13 +25,20 @@ function enforceBrowserOrigin(req, res, next) {
     return next();
   }
 
-  const expectedOrigin = new URL(clientOrigin).origin;
-  const requestUrl = typeof requestOrigin === 'string' ? new URL(requestOrigin) : null;
+  try {
+    const expectedOrigin = new URL(clientOrigin).origin;
+    const requestUrl = typeof requestOrigin === 'string' ? new URL(requestOrigin) : null;
 
-  if (!requestUrl || requestUrl.origin !== expectedOrigin) {
-    return res.status(403).json({
+    if (!requestUrl || requestUrl.origin !== expectedOrigin) {
+      return res.status(403).json({
+        success: false,
+        message: 'Request origin is not allowed.',
+      });
+    }
+  } catch (error) {
+    return res.status(400).json({
       success: false,
-      message: 'Request origin is not allowed.',
+      message: 'Invalid origin format.',
     });
   }
 

@@ -6,6 +6,7 @@ const authorizeRoles = require('../../middleware/authorize');
 const aiController = require('./ai.controller');
 const aiGenerationController = require('./services/aiGeneration.controller');
 const aiQuestionBankController = require('./services/aiQuestionBank.controller');
+const codingAiController = require('../assessment/codingAi.controller');
 
 const router = express.Router();
 router.use(authenticate, authorizeRoles('ADMIN', 'FACULTY'));
@@ -24,5 +25,9 @@ router.post('/assessment/generations/:batchId/candidates/:candidateId/approve', 
 router.post('/assessment/generations/:batchId/candidates/:candidateId/reject', aiGenerationController.reject);
 router.get('/assessment/generations/:batchId/candidates/:candidateId/history', aiGenerationController.getHistory);
 router.post('/assessment/generations/:batchId/candidates/:candidateId/revisions/:revision/restore', aiGenerationController.restoreRevision);
+router.post('/coding/generations', codingAiController.generate);
+router.get('/coding/generations/:batchId', codingAiController.getBatch);
+router.post('/coding/generations/:batchId/candidates/:candidateId/review', codingAiController.review);
+router.post('/coding/generations/:batchId/candidates/:candidateId/save-to-question-bank', codingAiController.save);
 
 module.exports = router;

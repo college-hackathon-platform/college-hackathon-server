@@ -33,12 +33,13 @@ const SAFE_MESSAGES = Object.freeze({
 });
 
 class AIProviderError extends Error {
-  constructor(code, { retryable = false, statusCode = null, cause = undefined } = {}) {
+  constructor(code, { retryable = false, statusCode = null, retryAfterMs = null, cause = undefined } = {}) {
     super(SAFE_MESSAGES[code] || SAFE_MESSAGES[AI_PROVIDER_ERROR_CODES.PROVIDER_UNAVAILABLE], cause ? { cause } : undefined);
     this.name = 'AIProviderError';
     this.code = SAFE_MESSAGES[code] ? code : AI_PROVIDER_ERROR_CODES.PROVIDER_UNAVAILABLE;
     this.retryable = Boolean(retryable);
     this.statusCode = statusCode;
+    this.retryAfterMs = Number.isFinite(retryAfterMs) && retryAfterMs >= 0 ? retryAfterMs : null;
   }
 
   toSafeJSON() {
@@ -64,8 +65,11 @@ function sanitizeProviderError(error) {
       ? AI_PROVIDER_ERROR_CODES.QUOTA_EXHAUSTED
       : AI_PROVIDER_ERROR_CODES.RATE_LIMITED;
     retryable = code === AI_PROVIDER_ERROR_CODES.RATE_LIMITED;
-  } else if (statusCode === 408 || /aborterror|timed out|timeout/.test(text)) {
+  } else if (statusCode === 408 || /aborterror|timed out|timeout|deadline.{0,24}(expired|exceeded)|deadline expired/.test(text)) {
     code = AI_PROVIDER_ERROR_CODES.TIMEOUT;
+    retryable = true;
+  } else if ([500, 502, 503, 504].includes(statusCode)) {
+    code = AI_PROVIDER_ERROR_CODES.PROVIDER_UNAVAILABLE;
     retryable = true;
   } else if ((statusCode === 400 || statusCode === 422)
     && /schema|structured|response.?mime|response.?schema|response_json_schema/.test(text)) {
@@ -76,12 +80,20 @@ function sanitizeProviderError(error) {
   } else if (/enotfound|econnreset|econnrefused|network|fetch failed|socket/.test(text)) {
     code = AI_PROVIDER_ERROR_CODES.NETWORK_FAILURE;
     retryable = true;
-  } else if (statusCode >= 500) {
-    code = AI_PROVIDER_ERROR_CODES.PROVIDER_UNAVAILABLE;
-    retryable = true;
   }
 
-  return new AIProviderError(code, { retryable, statusCode, cause: error });
+  const retryHeader = error?.headers?.get?.('retry-after')
+    ?? error?.response?.headers?.get?.('retry-after')
+    ?? error?.headers?.['retry-after']
+    ?? error?.headers?.['Retry-After']
+    ?? error?.response?.headers?.['retry-after']
+    ?? error?.response?.headers?.['Retry-After'];
+  const retrySeconds = Number(retryHeader);
+  const retryDate = retryHeader ? Date.parse(String(retryHeader)) : NaN;
+  const retryAfterMs = Number.isFinite(retrySeconds) && retrySeconds >= 0
+    ? Math.min(retrySeconds * 1000, 30000)
+    : Number.isFinite(retryDate) ? Math.min(Math.max(retryDate - Date.now(), 0), 30000) : null;
+  return new AIProviderError(code, { retryable, statusCode, retryAfterMs, cause: error });
 }
 
 module.exports = {

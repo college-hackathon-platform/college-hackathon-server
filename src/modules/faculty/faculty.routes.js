@@ -6,8 +6,11 @@ const assessmentController = require('../assessment/assessment.controller');
 const assessmentEnrollmentController = require('../assessment/assessment.enrollment.controller');
 const questionBankController = require('../assessment/questionBank.controller');
 const evaluationController = require('../assessment/assessment.evaluation.controller');
+const codingQuestionBankController = require('../assessment/codingQuestionBank.controller');
 const creationWorkflowController = require('../assessment/creationWorkflow.controller');
 const codingContestController = require('../assessment/codingContest.controller');
+const activityAnalyticsController = require('../assessment/activityAnalytics.controller');
+const codingSecurityController = require('../assessment/codingSecurity.controller');
 const codingRegistrationController = require('../assessment/codingRegistration.controller');
 const codingSubmissionController = require('../assessment/codingSubmission.controller');
 const multer = require('multer');
@@ -52,6 +55,17 @@ router.get('/events', async (req, res, next) => {
   }
 });
 
+router.get('/coding-questions', codingQuestionBankController.listQuestions);
+router.get('/coding-questions/facets', codingQuestionBankController.getFacets);
+router.get('/coding-questions/sources', codingQuestionBankController.listSources);
+router.get('/coding-questions/:questionId', codingQuestionBankController.getQuestion);
+router.post('/coding-questions', codingQuestionBankController.createQuestion);
+router.patch('/coding-questions/:questionId', codingQuestionBankController.updateQuestion);
+
+router.get('/item-analytics/items', activityAnalyticsController.listAnalyticsItems);
+router.get('/item-analytics/assessments/:assessmentId', activityAnalyticsController.getAssessment);
+router.get('/item-analytics/coding-contests/:contestId', activityAnalyticsController.getContest);
+
 router.get('/creation-assignments', creationWorkflowController.list);
 router.get('/creation-assignments/:assignmentId', creationWorkflowController.getById);
 router.post('/creation-assignments/:assignmentId/action', creationWorkflowController.action);
@@ -75,6 +89,7 @@ router.get('/coding-contests/:contestId', codingContestController.getById);
 router.patch('/coding-contests/:contestId', codingContestController.update);
 router.delete('/coding-contests/:contestId', codingContestController.remove);
 router.post('/coding-contests/:contestId/problems', codingContestController.addProblem);
+router.post('/coding-contests/:contestId/problems/from-question-bank', codingContestController.attachQuestionsFromBank);
 router.patch('/coding-contests/:contestId/problems/:problemId', codingContestController.updateProblem);
 router.delete('/coding-contests/:contestId/problems/:problemId', codingContestController.removeProblem);
 router.post('/coding-contests/:contestId/problems/:problemId/test-cases', codingContestController.addTestCase);
@@ -87,6 +102,7 @@ router.get('/coding-contests/:contestId/registrations', codingRegistrationContro
 router.patch('/coding-contests/:contestId/registrations/:registrationId/review', codingRegistrationController.reviewRegistration);
 router.get('/coding-contests/:contestId/registrations/analytics', codingRegistrationController.getRegistrationAnalytics);
 router.get('/coding-contests/:contestId/leaderboard', codingContestController.getContestLeaderboard);
+router.get('/coding-contests/:contestId/security-events', codingSecurityController.getViolations);
 
 router.post('/question-banks', questionBankController.createBank);
 router.get('/question-banks', questionBankController.listBanks);

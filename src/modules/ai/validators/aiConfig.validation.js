@@ -16,6 +16,8 @@ const positiveIntegerEnv = (env, name, fallback, min, max) => {
   return value;
 };
 
+const DEFAULT_GEMINI_MODEL = 'gemini-3.5-flash-lite';
+
 const aiConfigSchema = z.object({
   provider: z.enum(['gemini', 'groq']),
   geminiApiKey: z.string().trim().max(512).refine((key) => !/[\u0000-\u001f\u007f]/.test(key)),
@@ -49,7 +51,7 @@ function loadAIConfig(env = process.env, { requireProviderCredentials = false } 
   const parsed = aiConfigSchema.safeParse({
     provider: String(env.AI_PROVIDER || 'gemini').trim().toLowerCase(),
     geminiApiKey: String(env.GEMINI_API_KEY || '').trim(),
-    geminiModel: String(env.GEMINI_MODEL || 'gemini-3.8-flash').trim(),
+    geminiModel: String(env.GEMINI_MODEL || DEFAULT_GEMINI_MODEL).trim(),
     timeoutMs,
     maxOutputTokens,
     maxQuestionsPerBatch,
@@ -94,4 +96,4 @@ function getAIConfigStatus(env = process.env) {
   }
 }
 
-module.exports = { aiConfigSchema, getAIConfigStatus, loadAIConfig };
+module.exports = { aiConfigSchema, DEFAULT_GEMINI_MODEL, getAIConfigStatus, loadAIConfig };
