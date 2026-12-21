@@ -2,6 +2,7 @@ const { z } = require('zod');
 
 const eventStatuses = z.enum(['DRAFT', 'PUBLISHED', 'REGISTRATION_CLOSED', 'COMPLETED', 'CANCELLED']);
 const eventModes = z.enum(['ONLINE', 'OFFLINE', 'HYBRID']);
+const registrationApprovalModes = z.enum(['MANUAL', 'AUTOMATIC']);
 
 const nullableDate = z.union([
   z.string().datetime({ offset: true, message: 'Date must be a valid ISO 8601 date.' }),
@@ -28,6 +29,7 @@ const createEventSchema = z.object({
   registrationEndDate: nullableDate,
   venue: z.string().trim().max(255, 'Venue is too long.').optional().nullable(),
   registrationCapacity: z.number().int().positive('Registration capacity must be a positive integer.').optional().nullable(),
+  registrationApprovalMode: registrationApprovalModes.optional().default('MANUAL'),
   minTeamSize: z.number().int().positive('Minimum team size must be positive.').optional().default(1),
   maxTeamSize: z.number().int().positive('Maximum team size must be positive.').optional().default(1),
   eligibility: z.string().trim().max(1000, 'Eligibility is too long.').optional().nullable(),
@@ -45,6 +47,7 @@ const updateEventSchema = z.object({
   registrationEndDate: nullableDate,
   venue: z.string().trim().max(255).optional().nullable(),
   registrationCapacity: z.number().int().positive().optional().nullable(),
+  registrationApprovalMode: registrationApprovalModes.optional(),
   minTeamSize: z.number().int().positive().optional(),
   maxTeamSize: z.number().int().positive().optional(),
   eligibility: z.string().trim().max(1000).optional().nullable(),
@@ -73,4 +76,5 @@ module.exports = {
   listEventsSchema,
   updateEventStatusSchema,
   eventIdSchema,
+  registrationApprovalModes,
 };

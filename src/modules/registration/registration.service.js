@@ -10,7 +10,7 @@ function httpError(statusCode, message) {
 const REGISTRATION_SELECT = {
   id: true, eventId: true, teamId: true, status: true, registeredAt: true, reviewedAt: true,
   reviewedById: true, rejectionReason: true, createdAt: true, updatedAt: true,
-  event: { select: { id: true, title: true, slug: true, status: true, mode: true, startDate: true, endDate: true, registrationStartDate: true, registrationEndDate: true, registrationCapacity: true, minTeamSize: true, maxTeamSize: true, eligibility: true, rules: true } },
+  event: { select: { id: true, title: true, slug: true, status: true, mode: true, startDate: true, endDate: true, registrationStartDate: true, registrationEndDate: true, registrationCapacity: true, registrationApprovalMode: true, minTeamSize: true, maxTeamSize: true, eligibility: true, rules: true } },
   team: { select: { id: true, name: true, description: true, leaderId: true, status: true, leader: { select: { id: true, name: true, email: true } }, members: { select: { id: true, role: true, status: true, joinedAt: true, user: { select: { id: true, name: true, email: true, status: true } } } } } },
   reviewedBy: { select: { id: true, name: true, email: true } },
   history: { orderBy: { createdAt: 'desc' }, select: { id: true, fromStatus: true, toStatus: true, reason: true, createdAt: true, changedBy: { select: { id: true, name: true } } } },
@@ -67,14 +67,46 @@ async function submitRegistration(userId, teamId) {
       throw httpError(409, 'This team already has an active registration.');
     }
 
+    // All eligibility, team-size, duplicate and capacity checks above run
+    // before this point, so automatic approval never bypasses them. The
+    // event row is locked (FOR UPDATE) for the whole transaction, which
+    // serializes concurrent submissions against the capacity check.
+    const automatic = event.registrationApprovalMode === 'AUTOMATIC';
+    const initialStatus = automatic ? 'CONFIRMED' : 'SUBMITTED';
+
     try {
       const registration = await tx.eventRegistration.create({
-        data: { eventId: event.id, teamId: team.id, status: 'SUBMITTED', registeredAt: now },
+        data: {
+          eventId: event.id,
+          teamId: team.id,
+          status: initialStatus,
+          registeredAt: now,
+          ...(automatic ? { reviewedAt: now, reviewedById: userId } : {}),
+        },
         select: REGISTRATION_SELECT,
       });
       await tx.registrationStatusHistory.create({
-        data: { registrationId: registration.id, fromStatus: 'DRAFT', toStatus: 'SUBMITTED', changedById: userId, reason: 'Team leader submitted the registration.' },
+        data: {
+          registrationId: registration.id,
+          fromStatus: 'DRAFT',
+          toStatus: initialStatus,
+          changedById: userId,
+          reason: automatic
+            ? 'Registration automatically approved for this event.'
+            : 'Team leader submitted the registration.',
+        },
       });
+      if (automatic) {
+        await tx.registrationStatusHistory.create({
+          data: {
+            registrationId: registration.id,
+            fromStatus: 'SUBMITTED',
+            toStatus: 'CONFIRMED',
+            changedById: userId,
+            reason: 'Automatic approval after successful registration validation.',
+          },
+        });
+      }
       return registration;
     } catch (error) {
       if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002') {
@@ -153,16 +185,34 @@ async function getAdminRegistration(registrationId) {
   return registration;
 }
 
-async function getAdminStatistics() {
-  const [total, submitted, confirmed, rejected, waitlisted, cancelled] = await Promise.all([
-    prisma.eventRegistration.count(),
-    prisma.eventRegistration.count({ where: { status: 'SUBMITTED' } }),
-    prisma.eventRegistration.count({ where: { status: 'CONFIRMED' } }),
-    prisma.eventRegistration.count({ where: { status: 'REJECTED' } }),
-    prisma.eventRegistration.count({ where: { status: 'WAITLISTED' } }),
-    prisma.eventRegistration.count({ where: { status: 'CANCELLED' } }),
+async function getAdminStatistics(eventId) {
+  const where = eventId ? { eventId } : {};
+  const byStatus = (status) => ({ ...where, status });
+  const [total, submitted, confirmed, rejected, waitlisted, cancelled, draft, totalTeams, totalStudents] = await Promise.all([
+    prisma.eventRegistration.count({ where }),
+    prisma.eventRegistration.count({ where: byStatus('SUBMITTED') }),
+    prisma.eventRegistration.count({ where: byStatus('CONFIRMED') }),
+    prisma.eventRegistration.count({ where: byStatus('REJECTED') }),
+    prisma.eventRegistration.count({ where: byStatus('WAITLISTED') }),
+    prisma.eventRegistration.count({ where: byStatus('CANCELLED') }),
+    prisma.eventRegistration.count({ where: byStatus('DRAFT') }),
+    prisma.eventRegistration.count({ where: { ...where, status: { in: ['SUBMITTED', 'CONFIRMED', 'WAITLISTED'] } } }),
+    prisma.teamMember.count({
+      where: {
+        status: 'ACTIVE',
+        team: {
+          ...(eventId ? { eventId } : {}),
+          registrations: { some: { status: { in: ['SUBMITTED', 'CONFIRMED', 'WAITLISTED'] } } },
+        },
+      },
+    }),
   ]);
-  return { total, submitted, confirmed, rejected, waitlisted, cancelled };
+  return {
+    total, submitted, confirmed, rejected, waitlisted, cancelled, draft,
+    pending: submitted + waitlisted,
+    totalTeams, totalStudents,
+    ...(eventId ? { eventId } : {}),
+  };
 }
 
 async function updateAdminStatus(adminId, registrationId, status, reason) {

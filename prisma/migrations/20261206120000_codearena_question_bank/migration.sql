@@ -1,0 +1,3 @@
+-- Placeholder migration (was created empty and blocked `prisma migrate`).
+-- Intentionally no-op. The CodeArena schema is introduced by the
+-- `codearena_question_bank` migration that follows.

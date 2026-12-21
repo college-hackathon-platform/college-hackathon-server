@@ -9,7 +9,26 @@ const facultyController = require('./facultyManagement.controller');
 const evaluatorController = require('./evaluatorManagement.controller');
 const platformSettingsController = require('./platformSettings.controller');
 const analyticsController = require('./analytics/analytics.controller');
+const assessmentAnalyticsController = require('./assessmentAnalytics.controller');
+const activityAnalyticsController = require('../assessment/activityAnalytics.controller');
+const assessmentController = require('../assessment/assessment.controller');
+const assessmentEnrollmentController = require('../assessment/assessment.enrollment.controller');
+const questionBankController = require('../assessment/questionBank.controller');
+const evaluationController = require('../assessment/assessment.evaluation.controller');
+const assessmentEvaluatorInvitationController = require('../assessment/assessmentEvaluatorInvitation.controller');
+const creationWorkflowController = require('../assessment/creationWorkflow.controller');
+const codingContestController = require('../assessment/codingContest.controller');
+const codingQuestionBankController = require('../assessment/codingQuestionBank.controller');
+const codingRegistrationController = require('../assessment/codingRegistration.controller');
+const codingSubmissionController = require('../assessment/codingSubmission.controller');
+const codingSecurityController = require('../assessment/codingSecurity.controller');
+const multer = require('multer');
 const rateLimit = require('express-rate-limit');
+
+const upload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 10 * 1024 * 1024 },
+});
 
 const router = express.Router();
 
@@ -30,6 +49,97 @@ router.get('/access-check', authenticate, authorizeRoles('ADMIN'), (req, res) =>
 
 router.use(authenticate, authorizeRoles('ADMIN'));
 
+router.post('/assessments', assessmentController.create);
+router.get('/assessments', assessmentController.list);
+router.get('/assessments/:assessmentId', assessmentController.getById);
+router.patch('/assessments/:assessmentId', assessmentController.update);
+router.delete('/assessments/:assessmentId', assessmentController.remove);
+router.patch('/assessments/:assessmentId/status', assessmentEnrollmentController.transitionLifecycle);
+router.get('/assessments/:assessmentId/enrollments', assessmentEnrollmentController.listAdminEnrollments);
+router.post('/assessments/:assessmentId/enrollments', assessmentEnrollmentController.createAdminEnrollment);
+router.get('/assessments/:assessmentId/enrollments/:enrollmentId', assessmentEnrollmentController.getAdminEnrollment);
+router.patch('/assessments/:assessmentId/enrollments/:enrollmentId', assessmentEnrollmentController.revokeAdminEnrollment);
+router.get('/assessments/:assessmentId/questions', assessmentController.listQuestions);
+router.post('/assessments/:assessmentId/questions', assessmentController.addQuestion);
+router.patch('/assessments/:assessmentId/questions/reorder', assessmentController.reorderQuestions);
+router.patch('/assessments/:assessmentId/questions/:questionId', assessmentController.updateQuestion);
+router.delete('/assessments/:assessmentId/questions/:questionId', assessmentController.removeQuestion);
+
+router.get('/evaluations/assessments', evaluationController.listAssessments);
+router.get('/evaluations/assessments/:assessmentId', evaluationController.getAssessment);
+router.get('/evaluations/assessments/:assessmentId/attempts', evaluationController.listAttempts);
+router.get('/evaluations/assessments/:assessmentId/attempts/:attemptId', evaluationController.getAttempt);
+router.get('/evaluations/assessments/:assessmentId/attempts/:attemptId/answers/:answerId', evaluationController.getAnswer);
+router.put('/evaluations/assessments/:assessmentId/attempts/:attemptId/answers/:answerId', evaluationController.saveEvaluation);
+
+router.get('/assessments/:assessmentId/evaluator-invitations', assessmentEvaluatorInvitationController.listInvitations);
+router.post('/assessments/:assessmentId/evaluator-invitations', evaluatorEmailLimiter, assessmentEvaluatorInvitationController.invite);
+router.get('/assessments/:assessmentId/evaluator-invitations/progress', assessmentEvaluatorInvitationController.getProgress);
+router.patch('/assessment-evaluator-invitations/:invitationId/revoke', assessmentEvaluatorInvitationController.revoke);
+router.post('/assessment-evaluator-invitations/:invitationId/resend', evaluatorEmailLimiter, assessmentEvaluatorInvitationController.resend);
+router.post('/assessment-evaluator-invitations/:invitationId/regenerate', evaluatorEmailLimiter, assessmentEvaluatorInvitationController.regenerate);
+
+router.post('/question-banks', questionBankController.createBank);
+router.get('/question-banks', questionBankController.listBanks);
+router.post('/question-banks/import-preview', upload.single('file'), questionBankController.previewDocumentImport);
+router.post('/question-banks/:bankId/import-save', questionBankController.saveImportedQuestions);
+router.get('/question-banks/:bankId', questionBankController.getBank);
+router.patch('/question-banks/:bankId', questionBankController.updateBank);
+router.get('/question-banks/:bankId/questions', questionBankController.listQuestions);
+router.post('/question-banks/:bankId/questions', questionBankController.createQuestion);
+router.patch('/question-banks/:bankId/questions/:questionId', questionBankController.updateQuestion);
+router.delete('/question-banks/:bankId/questions/:questionId', questionBankController.removeQuestion);
+router.post('/question-banks/:bankId/questions/:questionId/options', questionBankController.addOption);
+router.patch('/question-banks/:bankId/questions/:questionId/options/:optionId', questionBankController.updateOption);
+router.delete('/question-banks/:bankId/questions/:questionId/options/:optionId', questionBankController.removeOption);
+
+router.get('/creation-assignments', creationWorkflowController.list);
+router.post('/creation-assignments', creationWorkflowController.create);
+router.get('/creation-assignments/:assignmentId', creationWorkflowController.getById);
+router.post('/creation-assignments/:assignmentId/action', creationWorkflowController.action);
+
+router.post('/coding-contests', codingContestController.create);
+router.get('/coding-contests', codingContestController.list);
+router.get('/coding-contests/:contestId', codingContestController.getById);
+router.patch('/coding-contests/:contestId', codingContestController.update);
+router.delete('/coding-contests/:contestId', codingContestController.remove);
+router.post('/coding-contests/:contestId/problems', codingContestController.addProblem);
+router.post('/coding-contests/:contestId/problems/from-question-bank', codingContestController.attachQuestionsFromBank);
+router.patch('/coding-contests/:contestId/problems/:problemId', codingContestController.updateProblem);
+router.delete('/coding-contests/:contestId/problems/:problemId', codingContestController.removeProblem);
+router.post('/coding-contests/:contestId/problems/:problemId/test-cases', codingContestController.addTestCase);
+router.patch('/coding-contests/:contestId/problems/:problemId/test-cases/:testCaseId', codingContestController.updateTestCase);
+router.delete('/coding-contests/:contestId/problems/:problemId/test-cases/:testCaseId', codingContestController.removeTestCase);
+router.post('/coding-contests/:contestId/review', codingContestController.review);
+router.patch('/coding-contests/:contestId/status', codingContestController.updateStatus);
+router.patch('/coding-contests/:contestId/release-results', codingContestController.releaseResults);
+router.get('/coding-contests/:contestId/result-summary', codingContestController.getResultSummary);
+router.get('/coding-contests/:contestId/submissions', codingSubmissionController.listSubmissions);
+router.patch('/coding-contests/:contestId/submissions/:submissionId/rejudge', codingSubmissionController.rejudgeSubmission);
+router.get('/coding-contests/:contestId/registrations', codingRegistrationController.listRegistrations);
+router.patch('/coding-contests/:contestId/registrations/:registrationId/review', codingRegistrationController.reviewRegistration);
+router.get('/coding-contests/:contestId/registrations/analytics', codingRegistrationController.getRegistrationAnalytics);
+router.get('/coding-contests/:contestId/leaderboard', codingContestController.getContestLeaderboard);
+router.get('/coding-contests/:contestId/security-events', codingSecurityController.getViolations);
+
+router.get('/coding-questions/statistics', codingQuestionBankController.getQuestionBankStats);
+router.get('/coding-questions', codingQuestionBankController.listQuestions);
+router.get('/coding-questions/import-history', codingQuestionBankController.getImportHistory);
+router.get('/coding-questions/facets', codingQuestionBankController.getFacets);
+router.get('/coding-questions/sources', codingQuestionBankController.listSources);
+router.get('/coding-questions/:questionId/stats', codingQuestionBankController.getQuestionStats);
+router.get('/coding-questions/:questionId', codingQuestionBankController.getQuestion);
+router.post('/coding-questions', codingQuestionBankController.createQuestion);
+router.patch('/coding-questions/:questionId', codingQuestionBankController.updateQuestion);
+router.post('/coding-questions/:questionId/review', codingQuestionBankController.reviewQuestion);
+router.post('/coding-questions/:questionId/rights-review', codingQuestionBankController.reviewQuestionRights);
+router.post('/coding-questions/:questionId/validate', codingQuestionBankController.validateQuestion);
+router.post('/coding-questions/:questionId/publish', codingQuestionBankController.publishQuestion);
+router.post('/coding-questions/:questionId/archive', codingQuestionBankController.archiveQuestion);
+router.post('/coding-questions/:questionId/restore', codingQuestionBankController.restoreQuestion);
+router.post('/coding-questions/import', codingQuestionBankController.importQuestions);
+router.post('/coding-questions/sources', codingQuestionBankController.createSource);
+
 router.get('/users/statistics', adminController.getStatistics);
 router.get('/users', adminController.listUsers);
 router.post('/users/faculty', adminController.createFaculty);
@@ -41,6 +151,10 @@ router.get('/settings', platformSettingsController.getSettings);
 router.patch('/settings', platformSettingsController.updateSettings);
 router.get('/analytics/metadata', analyticsController.getMetadata);
 router.get('/analytics/overview', analyticsController.getOverview);
+router.get('/assessment-analytics/overview', assessmentAnalyticsController.getOverview);
+router.get('/item-analytics/items', activityAnalyticsController.listAnalyticsItems);
+router.get('/item-analytics/assessments/:assessmentId', activityAnalyticsController.getAssessment);
+router.get('/item-analytics/coding-contests/:contestId', activityAnalyticsController.getContest);
 router.get('/analytics/users', analyticsController.getUsers);
 router.get('/analytics/events', analyticsController.getEvents);
 router.get('/analytics/teams-registrations', analyticsController.getTeamsRegistrations);

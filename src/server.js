@@ -2,6 +2,8 @@ require('dotenv').config();
 
 const { validateAuthConfig } = require('./config/env');
 const app = require('./app');
+
+// Use singleton prisma instance from config/database
 const prisma = require('./config/database');
 
 validateAuthConfig();
