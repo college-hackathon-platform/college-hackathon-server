@@ -8,57 +8,184 @@
  * The Run endpoint (sample/custom input) may call this directly since it is
  * non-authoritative and does not affect scores.
  *
- * Environment variables required:
- *   JUDGE0_URL       — base URL of the Judge0 CE instance, e.g. http://localhost:2358
- *   JUDGE0_API_KEY   — optional API key (X-Auth-Token header)
+ * JUDGE0_URL, JUDGE0_ALLOWED_HOSTS, JUDGE0_API_KEY and JUDGE0_LANGUAGE_MAP are
+ * backend-only settings. JUDGE0_SECURITY_VERIFIED is not an execution switch;
+ * the centralized readiness module must be independently verified first.
  *
- * Language IDs are fetched from the live Judge0 instance on first use and
- * cached in memory. Do NOT hardcode IDs — they vary across Judge0 versions.
+ * Execution remains disabled until provider setup and independent verification are complete.
+ * The operator security-attestation flag alone never enables execution.
  */
 
 const https = require('https');
 const http = require('http');
+const { isCodingExecutionAvailable } = require('./codingExecutionReadiness');
+const { SUPPORTED_LANGUAGES } = require('../modules/assessment/codingLanguages');
 
-const JUDGE0_URL = (process.env.JUDGE0_URL || '').replace(/\/$/, '');
-const JUDGE0_API_KEY = process.env.JUDGE0_API_KEY || '';
+const PROVIDER_REQUEST_TIMEOUT_MS = 8000;
+const EXECUTION_DEADLINE_MS = 55000;
+const MAX_PROVIDER_REQUEST_BYTES = 4 * 1024 * 1024;
+const MAX_PROVIDER_RESPONSE_BYTES = 2 * 1024 * 1024;
+const MAX_POLL_ATTEMPTS = 100;
+const POLL_INTERVAL_MS = 500;
+const MAX_OUTPUT_LENGTHS = { stdout: 10000, stderr: 5000, compileOutput: 5000 };
 
-// In-memory language ID cache: { [languageName]: id }
+function parseProviderConfiguration(env = process.env) {
+  let url = null;
+  try {
+    if (env.JUDGE0_URL) url = new URL(env.JUDGE0_URL);
+  } catch {
+    url = null;
+  }
+
+  const allowedOrigins = new Set();
+  for (const entry of String(env.JUDGE0_ALLOWED_HOSTS || '').split(',').map((item) => item.trim()).filter(Boolean)) {
+    try {
+      const allowedUrl = new URL(entry.includes('://') ? entry : `https://${entry}`);
+      if (allowedUrl.protocol === 'https:'
+        && !allowedUrl.username
+        && !allowedUrl.password
+        && !allowedUrl.search
+        && !allowedUrl.hash
+        && allowedUrl.pathname === '/'
+        && !allowedUrl.hostname.includes('*')) {
+        allowedOrigins.add(allowedUrl.origin);
+      }
+    } catch {
+      // Invalid allowlist entries are ignored; an invalid/empty allowlist fails closed.
+    }
+  }
+  const hostname = url?.hostname.toLowerCase() || '';
+  const isLoopback = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(hostname);
+  const localDevelopmentHttp = ['development', 'test'].includes(env.NODE_ENV) && isLoopback && url?.protocol === 'http:';
+  const transportSecure = url?.protocol === 'https:' || localDevelopmentHttp;
+  const destinationAllowed = Boolean(url && (localDevelopmentHttp || allowedOrigins.has(url.origin)));
+  const validUrl = Boolean(url && !url.username && !url.password && !url.search && !url.hash);
+  const credentialsConfigured = Boolean(String(env.JUDGE0_API_KEY || '').trim());
+  const securityAttested = env.JUDGE0_SECURITY_VERIFIED === 'true';
+  let languageMap = {};
+
+  try {
+    const configuredMap = JSON.parse(env.JUDGE0_LANGUAGE_MAP || '{}');
+    if (configuredMap && typeof configuredMap === 'object' && !Array.isArray(configuredMap)) {
+      for (const [language, mapping] of Object.entries(configuredMap)) {
+        if (SUPPORTED_LANGUAGES.includes(language)
+          && Number.isSafeInteger(mapping?.id) && mapping.id > 0
+          && typeof mapping.name === 'string' && mapping.name.trim()) {
+          languageMap[language] = { id: mapping.id, name: mapping.name.trim() };
+        }
+      }
+    }
+  } catch {
+    languageMap = {};
+  }
+
+  const languageMappingsConfigured = Object.keys(languageMap).length > 0;
+  return {
+    enabled: Boolean(validUrl && transportSecure && destinationAllowed && credentialsConfigured && securityAttested && languageMappingsConfigured && isCodingExecutionAvailable()),
+    url: validUrl ? new URL(url.toString().replace(/\/$/, '')) : null,
+    apiKey: credentialsConfigured ? String(env.JUDGE0_API_KEY).trim() : '',
+    languageMap,
+    configured: Boolean(url),
+    transportSecure: Boolean(transportSecure),
+    destinationAllowed,
+    credentialsConfigured,
+    securityAttested,
+    languageMappingsConfigured,
+  };
+}
+
+const PROVIDER_CONFIG = parseProviderConfiguration();
+const providerState = { reachable: false, authenticated: false, checkedAt: null };
+
+// In-memory provider language listing cache; configured IDs are rechecked by exact name.
 let languageCache = null;
 let languageCacheAt = null;
 const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 
-// Canonical language name → Judge0 language name fragment for matching
-const LANGUAGE_ALIASES = {
-  c: ['C (GCC'],
-  cpp: ['C++ (GCC'],
-  java: ['Java (OpenJDK'],
-  python: ['Python (3'],
-  javascript: ['JavaScript (Node'],
-  csharp: ['C# (Mono'],
-  go: ['Go ('],
-};
+function isConfiguredForExecution() { return PROVIDER_CONFIG.enabled; }
 
-function isAvailable() {
-  return Boolean(JUDGE0_URL);
+function getConfiguredLanguages() {
+  return PROVIDER_CONFIG.enabled ? Object.keys(PROVIDER_CONFIG.languageMap) : [];
+}
+
+function getProviderStatus() {
+  return {
+    configured: PROVIDER_CONFIG.configured,
+    transportSecure: PROVIDER_CONFIG.transportSecure,
+    destinationAllowed: PROVIDER_CONFIG.destinationAllowed,
+    credentialsConfigured: PROVIDER_CONFIG.credentialsConfigured,
+    securityAttested: PROVIDER_CONFIG.securityAttested,
+    languageMappingsConfigured: PROVIDER_CONFIG.languageMappingsConfigured,
+    enabled: PROVIDER_CONFIG.enabled,
+    reachable: providerState.reachable,
+    authenticated: providerState.authenticated,
+    checkedAt: providerState.checkedAt,
+  };
 }
 
 function buildHeaders() {
   const headers = { 'Content-Type': 'application/json' };
-  if (JUDGE0_API_KEY) headers['X-Auth-Token'] = JUDGE0_API_KEY;
+  if (PROVIDER_CONFIG.apiKey) headers['X-Auth-Token'] = PROVIDER_CONFIG.apiKey;
   return headers;
 }
 
-function judge0Request(method, path, body) {
+function providerError(code, message = 'Code execution provider is unavailable.') {
+  const error = new Error(message);
+  error.name = 'Judge0ProviderError';
+  error.origin = 'judge0';
+  error.code = code;
+  error.statusCode = 503;
+  return error;
+}
+
+function collectBoundedResponse(response, maxBytes = MAX_PROVIDER_RESPONSE_BYTES) {
   return new Promise((resolve, reject) => {
-    if (!JUDGE0_URL) {
-      reject(new Error('JUDGE0_URL is not configured. Code execution is unavailable.'));
+    const chunks = [];
+    let bytes = 0;
+    let settled = false;
+    const rejectOnce = (error) => {
+      if (settled) return;
+      settled = true;
+      reject(error);
+    };
+
+    response.on('data', (chunk) => {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      bytes += buffer.length;
+      if (bytes > maxBytes) {
+        const error = providerError('JUDGE0_RESPONSE_TOO_LARGE');
+        error.code = 'JUDGE0_RESPONSE_TOO_LARGE';
+        response.destroy();
+        rejectOnce(error);
+        return;
+      }
+      chunks.push(buffer);
+    });
+    response.on('end', () => {
+      if (settled) return;
+      settled = true;
+      resolve(Buffer.concat(chunks, bytes));
+    });
+    response.on('error', () => rejectOnce(providerError('JUDGE0_RESPONSE_READ_FAILED')));
+    response.on('aborted', () => rejectOnce(providerError('JUDGE0_RESPONSE_INCOMPLETE')));
+  });
+}
+
+function judge0Request(method, path, body, { signal, timeoutMs = PROVIDER_REQUEST_TIMEOUT_MS } = {}) {
+  return new Promise((resolve, reject) => {
+    if (!PROVIDER_CONFIG.enabled || !PROVIDER_CONFIG.url) {
+      reject(providerError('JUDGE0_NOT_CONFIGURED'));
       return;
     }
 
-    const url = new URL(JUDGE0_URL + path);
+    const url = new URL(`${PROVIDER_CONFIG.url.toString().replace(/\/$/, '')}${path}`);
     const isHttps = url.protocol === 'https:';
     const lib = isHttps ? https : http;
     const bodyStr = body ? JSON.stringify(body) : null;
+    if (bodyStr && Buffer.byteLength(bodyStr) > MAX_PROVIDER_REQUEST_BYTES) {
+      reject(providerError('JUDGE0_REQUEST_TOO_LARGE'));
+      return;
+    }
     const headers = buildHeaders();
     if (bodyStr) headers['Content-Length'] = Buffer.byteLength(bodyStr);
 
@@ -68,25 +195,46 @@ function judge0Request(method, path, body) {
       path: url.pathname + url.search,
       method,
       headers,
-      timeout: 30000,
+      timeout: timeoutMs,
+      signal,
     };
 
     const req = lib.request(options, (res) => {
-      let data = '';
-      res.on('data', (chunk) => { data += chunk; });
-      res.on('end', () => {
+      const contentLength = Number(res.headers['content-length']);
+      if (Number.isFinite(contentLength) && contentLength > MAX_PROVIDER_RESPONSE_BYTES) {
+        res.destroy();
+        reject(providerError('JUDGE0_RESPONSE_TOO_LARGE'));
+        return;
+      }
+
+      collectBoundedResponse(res).then((buffer) => {
+        let responseBody = null;
         try {
-          resolve({ status: res.statusCode, body: data ? JSON.parse(data) : null });
+          responseBody = buffer.length ? JSON.parse(buffer.toString('utf8')) : null;
         } catch {
-          resolve({ status: res.statusCode, body: data });
+          throw providerError('JUDGE0_MALFORMED_RESPONSE');
         }
+
+        const status = res.statusCode || 0;
+        providerState.checkedAt = new Date().toISOString();
+        providerState.reachable = true;
+        if (status === 401 || status === 403) {
+          providerState.authenticated = false;
+          throw providerError('JUDGE0_AUTH_FAILED');
+        }
+        if (status >= 200 && status < 300 && path !== '/languages') providerState.authenticated = true;
+        if (status < 200 || status >= 300) throw providerError('JUDGE0_REQUEST_FAILED');
+        resolve({ status, body: responseBody });
+      }).catch((error) => {
+        reject(error?.origin === 'judge0' ? error : providerError('JUDGE0_RESPONSE_READ_FAILED'));
       });
     });
 
-    req.on('error', reject);
+    let timedOut = false;
+    req.on('error', () => reject(providerError(signal?.aborted || timedOut ? 'JUDGE0_TIMEOUT' : 'JUDGE0_CONNECTION_FAILED')));
     req.on('timeout', () => {
+      timedOut = true;
       req.destroy();
-      reject(new Error('Judge0 request timed out.'));
     });
 
     if (bodyStr) req.write(bodyStr);
@@ -94,173 +242,203 @@ function judge0Request(method, path, body) {
   });
 }
 
-async function fetchLanguages() {
+async function fetchLanguages(context) {
   const now = Date.now();
   if (languageCache && languageCacheAt && (now - languageCacheAt) < CACHE_TTL_MS) {
     return languageCache;
   }
 
-  const response = await judge0Request('GET', '/languages', null);
-  if (response.status !== 200 || !Array.isArray(response.body)) {
-    throw new Error(`Failed to fetch Judge0 languages: HTTP ${response.status}`);
+  const response = await judge0Request('GET', '/languages', null, context);
+  if (!Array.isArray(response.body)) {
+    throw providerError('JUDGE0_MALFORMED_LANGUAGE_LIST');
   }
 
   const cache = {};
   for (const lang of response.body) {
-    cache[lang.id] = lang.name;
+    if (Number.isSafeInteger(lang?.id) && lang.id > 0 && typeof lang.name === 'string') {
+      cache[lang.id] = lang.name;
+    }
   }
 
   languageCache = cache;
-  languageCacheAt = now;
+  languageCacheAt = Date.now();
   return cache;
 }
 
-async function resolveLanguageId(languageName) {
-  const languages = await fetchLanguages();
-  const aliases = LANGUAGE_ALIASES[languageName.toLowerCase()] || [languageName];
+async function resolveLanguageId(languageName, context) {
+  const canonicalName = String(languageName || '').toLowerCase();
+  const configured = PROVIDER_CONFIG.languageMap[canonicalName];
+  if (!configured || !PROVIDER_CONFIG.enabled) throw providerError('JUDGE0_LANGUAGE_NOT_CONFIGURED');
 
-  for (const [id, name] of Object.entries(languages)) {
-    for (const alias of aliases) {
-      if (name.startsWith(alias)) {
-        return Number(id);
-      }
-    }
+  const languages = await fetchLanguages(context);
+  if (languages[configured.id] !== configured.name) {
+    throw providerError('JUDGE0_LANGUAGE_MAPPING_MISMATCH');
   }
 
-  throw new Error(`Language "${languageName}" is not available on this Judge0 instance.`);
+  return configured.id;
 }
 
 async function getAvailableLanguages() {
-  const languages = await fetchLanguages();
-  const result = [];
+  const languages = await fetchLanguages({ timeoutMs: 3000 });
+  return Object.entries(PROVIDER_CONFIG.languageMap)
+    .filter(([, mapping]) => languages[mapping.id] === mapping.name)
+    .map(([canonicalName, mapping]) => ({ id: mapping.id, name: mapping.name, canonicalName }));
+}
 
-  for (const [canonicalName, aliases] of Object.entries(LANGUAGE_ALIASES)) {
-    for (const [id, name] of Object.entries(languages)) {
-      for (const alias of aliases) {
-        if (name.startsWith(alias)) {
-          result.push({ id: Number(id), name, canonicalName });
-          break;
-        }
-      }
-    }
+async function withExecutionDeadline(action, parentContext) {
+  const now = Date.now();
+  const parentDeadlineAt = Number.isFinite(parentContext?.deadlineAt) ? parentContext.deadlineAt : Number.POSITIVE_INFINITY;
+  const deadlineAt = Math.min(parentDeadlineAt, now + EXECUTION_DEADLINE_MS);
+  if (parentContext?.signal?.aborted || deadlineAt <= now) throw providerError('JUDGE0_EXECUTION_TIMEOUT');
+
+  const controller = new AbortController();
+  const abortFromParent = () => controller.abort();
+  parentContext?.signal?.addEventListener('abort', abortFromParent, { once: true });
+  const timer = setTimeout(() => controller.abort(), deadlineAt - now);
+  try {
+    return await action({ signal: controller.signal, deadlineAt });
+  } catch (error) {
+    if (controller.signal.aborted) throw providerError('JUDGE0_EXECUTION_TIMEOUT');
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    parentContext?.signal?.removeEventListener('abort', abortFromParent);
   }
+}
 
-  return result;
+function executionLimits(timeLimitMs, memoryLimitKb) {
+  const requestedCpuMs = Number.isFinite(Number(timeLimitMs)) && Number(timeLimitMs) > 0 ? Number(timeLimitMs) : 2000;
+  const requestedMemoryKb = Number.isFinite(Number(memoryLimitKb)) && Number(memoryLimitKb) > 0 ? Number(memoryLimitKb) : 262144;
+  const cpuSeconds = Math.min(Math.max(requestedCpuMs / 1000, 0.1), 30);
+  return {
+    cpu_time_limit: cpuSeconds,
+    memory_limit: Math.min(Math.max(requestedMemoryKb, 16384), 524288),
+    enable_per_process_and_thread_time_limit: true,
+    enable_per_process_and_thread_memory_limit: true,
+    max_file_size: 1024,
+    max_processes_and_or_threads: 15,
+    wall_time_limit: Math.min(cpuSeconds * 3, 45),
+  };
 }
 
 /**
  * Submit a single test case to Judge0 and wait for the result.
  * Uses the synchronous /submissions?wait=true endpoint.
  */
-async function runSingle({ sourceCode, languageName, stdin, timeLimitMs, memoryLimitKb }) {
-  const languageId = await resolveLanguageId(languageName);
-
-  const payload = {
-    source_code: Buffer.from(sourceCode).toString('base64'),
-    language_id: languageId,
-    stdin: stdin ? Buffer.from(stdin).toString('base64') : '',
-    cpu_time_limit: Math.min((timeLimitMs || 2000) / 1000, 30),
-    memory_limit: Math.min(memoryLimitKb || 262144, 524288),
-    enable_per_process_and_thread_time_limit: false,
-    enable_per_process_and_thread_memory_limit: false,
-    max_file_size: 1024,
-    max_processes_and_or_threads: 60,
-    wall_time_limit: Math.min(((timeLimitMs || 2000) / 1000) * 3, 60),
-  };
-
-  const response = await judge0Request('POST', '/submissions?base64_encoded=true&wait=true', payload);
-
-  if (response.status !== 200 && response.status !== 201) {
-    throw new Error(`Judge0 submission failed: HTTP ${response.status}`);
-  }
-
-  return normalizeResult(response.body);
+async function runSingle({ sourceCode, languageName, stdin, timeLimitMs, memoryLimitKb, executionContext }) {
+  return withExecutionDeadline(async (context) => {
+    const languageId = await resolveLanguageId(languageName, context);
+    const payload = {
+      source_code: Buffer.from(sourceCode).toString('base64'),
+      language_id: languageId,
+      stdin: Buffer.from(stdin || '').toString('base64'),
+      ...executionLimits(timeLimitMs, memoryLimitKb),
+    };
+    const response = await judge0Request('POST', '/submissions?base64_encoded=true&wait=true', payload, { ...context, timeoutMs: 40000 });
+    return normalizeResult(response.body);
+  }, executionContext);
 }
 
 /**
  * Submit a batch of test cases to Judge0.
  * Returns an array of normalized results in the same order.
  */
-async function runBatch({ sourceCode, languageName, testCases, timeLimitMs, memoryLimitKb }) {
+async function runBatch({ sourceCode, languageName, testCases, timeLimitMs, memoryLimitKb, executionContext }) {
   if (!testCases || testCases.length === 0) return [];
+  if (testCases.length > 10) throw providerError('JUDGE0_BATCH_LIMIT_EXCEEDED');
 
-  const languageId = await resolveLanguageId(languageName);
-  const cpuLimit = Math.min((timeLimitMs || 2000) / 1000, 30);
-  const memLimit = Math.min(memoryLimitKb || 262144, 524288);
+  return withExecutionDeadline(async (context) => {
+    const languageId = await resolveLanguageId(languageName, context);
+    const limits = executionLimits(timeLimitMs, memoryLimitKb);
+    const submissions = testCases.map((tc) => ({
+      source_code: Buffer.from(sourceCode).toString('base64'),
+      language_id: languageId,
+      stdin: Buffer.from(tc.input || '').toString('base64'),
+      expected_output: Buffer.from(tc.expectedOutput || '').toString('base64'),
+      ...limits,
+    }));
+    const submitResponse = await judge0Request('POST', '/submissions/batch?base64_encoded=true', { submissions }, context);
+    if (!Array.isArray(submitResponse.body) || submitResponse.body.length !== testCases.length) {
+      throw providerError('JUDGE0_MALFORMED_BATCH_RESPONSE');
+    }
+    const tokens = submitResponse.body.map((submission) => submission?.token);
+    if (tokens.some((token) => typeof token !== 'string' || !token) || new Set(tokens).size !== tokens.length) {
+      throw providerError('JUDGE0_MALFORMED_BATCH_RESPONSE');
+    }
 
-  const submissions = testCases.map((tc) => ({
-    source_code: Buffer.from(sourceCode).toString('base64'),
-    language_id: languageId,
-    stdin: tc.input ? Buffer.from(tc.input).toString('base64') : '',
-    expected_output: tc.expectedOutput ? Buffer.from(tc.expectedOutput).toString('base64') : '',
-    cpu_time_limit: cpuLimit,
-    memory_limit: memLimit,
-    enable_per_process_and_thread_time_limit: false,
-    enable_per_process_and_thread_memory_limit: false,
-    max_file_size: 1024,
-    max_processes_and_or_threads: 60,
-    wall_time_limit: cpuLimit * 3,
-  }));
-
-  const submitResponse = await judge0Request('POST', '/submissions/batch?base64_encoded=true', { submissions });
-
-  if (submitResponse.status !== 201 || !Array.isArray(submitResponse.body)) {
-    throw new Error(`Judge0 batch submission failed: HTTP ${submitResponse.status}`);
-  }
-
-  const tokens = submitResponse.body.map((s) => s.token);
-
-  // Poll until all complete
-  const results = await pollBatch(tokens);
-  return results.map(normalizeResult);
+    const results = await pollBatch(tokens, context);
+    return results.map(normalizeResult);
+  }, executionContext);
 }
 
-async function pollBatch(tokens, maxAttempts = 20, intervalMs = 1000) {
-  const tokenStr = tokens.join(',');
+async function pollBatch(tokens, context) {
+  const tokenStr = encodeURIComponent(tokens.join(','));
 
-  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-    await sleep(intervalMs);
-
+  for (let attempt = 0; attempt < MAX_POLL_ATTEMPTS; attempt += 1) {
+    await sleep(POLL_INTERVAL_MS, context.signal);
     const response = await judge0Request(
       'GET',
       `/submissions/batch?tokens=${tokenStr}&base64_encoded=true&fields=token,status,stdout,stderr,compile_output,time,memory,status_id`,
       null,
+      context,
     );
-
-    if (response.status !== 200 || !response.body?.submissions) {
-      throw new Error(`Judge0 batch poll failed: HTTP ${response.status}`);
+    const submissions = response.body?.submissions;
+    if (!Array.isArray(submissions) || submissions.length !== tokens.length) {
+      throw providerError('JUDGE0_MALFORMED_BATCH_RESPONSE');
     }
-
-    const submissions = response.body.submissions;
-    const allDone = submissions.every((s) => s.status?.id > 2);
-
-    if (allDone) return submissions;
+    const byToken = new Map(submissions.map((submission) => [submission?.token, submission]));
+    const ordered = tokens.map((token) => byToken.get(token));
+    if (ordered.some((submission) => !submission || !Number.isSafeInteger(submission.status?.id))) {
+      throw providerError('JUDGE0_MALFORMED_BATCH_RESPONSE');
+    }
+    if (ordered.every((submission) => submission.status.id > 2)) return ordered;
   }
 
-  throw new Error('Judge0 batch execution timed out waiting for results.');
+  throw providerError('JUDGE0_EXECUTION_TIMEOUT');
 }
 
 function normalizeResult(raw) {
-  if (!raw) return { verdict: 'SYSTEM_ERROR', passed: false };
-
-  const statusId = raw.status?.id || raw.status_id;
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw providerError('JUDGE0_MALFORMED_RESPONSE');
+  const statusId = raw.status?.id ?? raw.status_id;
+  if (!Number.isSafeInteger(statusId) || statusId < 1) throw providerError('JUDGE0_MALFORMED_RESPONSE');
   const verdict = mapStatusToVerdict(statusId);
-
-  const stdout = raw.stdout ? Buffer.from(raw.stdout, 'base64').toString('utf8') : '';
-  const stderr = raw.stderr ? Buffer.from(raw.stderr, 'base64').toString('utf8') : '';
-  const compileOutput = raw.compile_output ? Buffer.from(raw.compile_output, 'base64').toString('utf8') : '';
+  const stdout = decodeOutput(raw.stdout);
+  const stderr = decodeOutput(raw.stderr);
+  const compileOutput = decodeOutput(raw.compile_output);
+  const normalizedStdout = stdout.slice(0, MAX_OUTPUT_LENGTHS.stdout);
+  const normalizedStderr = stderr.slice(0, MAX_OUTPUT_LENGTHS.stderr);
+  const normalizedCompileOutput = compileOutput.slice(0, MAX_OUTPUT_LENGTHS.compileOutput);
+  const incomplete = statusId === 1 || statusId === 2;
+  const time = Number.parseFloat(raw.time);
+  const memory = Number(raw.memory);
+  const stdoutTruncated = stdout.length > MAX_OUTPUT_LENGTHS.stdout;
+  const stderrTruncated = stderr.length > MAX_OUTPUT_LENGTHS.stderr;
+  const compileOutputTruncated = compileOutput.length > MAX_OUTPUT_LENGTHS.compileOutput;
 
   return {
     verdict,
-    passed: verdict === 'ACCEPTED',
-    timeMs: raw.time ? Math.round(parseFloat(raw.time) * 1000) : null,
-    memoryKb: raw.memory || null,
-    stdout: stdout.slice(0, 10000),
-    stderr: stderr.slice(0, 5000),
-    compileOutput: compileOutput.slice(0, 5000),
+    executionStatus: statusId === 1 ? 'QUEUED' : statusId === 2 ? 'RUNNING' : 'COMPLETED',
+    passed: incomplete ? null : verdict === 'ACCEPTED',
+    timeMs: Number.isFinite(time) ? Math.round(time * 1000) : null,
+    memoryKb: Number.isFinite(memory) && memory >= 0 ? memory : null,
+    stdout: normalizedStdout,
+    stderr: normalizedStderr,
+    compileOutput: normalizedCompileOutput,
+    stdoutTruncated,
+    stderrTruncated,
+    compileOutputTruncated,
+    outputTruncated: stdoutTruncated || stderrTruncated || compileOutputTruncated,
     statusId,
-    statusDescription: raw.status?.description || '',
+    statusDescription: typeof raw.status?.description === 'string' ? raw.status.description.slice(0, 100) : '',
   };
+}
+
+function decodeOutput(value) {
+  if (value === undefined || value === null || value === '') return '';
+  if (typeof value !== 'string' || value.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(value)) {
+    throw providerError('JUDGE0_MALFORMED_RESPONSE');
+  }
+  return Buffer.from(value, 'base64').toString('utf8');
 }
 
 function mapStatusToVerdict(statusId) {
@@ -274,21 +452,40 @@ function mapStatusToVerdict(statusId) {
     case 14: return 'RUNTIME_ERROR';
     default:
       if (statusId >= 7 && statusId <= 12) return 'RUNTIME_ERROR';
-      if (statusId === 1 || statusId === 2) return 'QUEUED';
+      if (statusId === 1) return 'QUEUED';
+      if (statusId === 2) return 'RUNNING';
       return 'SYSTEM_ERROR';
   }
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => { setTimeout(resolve, ms); });
+function sleep(ms, signal) {
+  return new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(providerError('JUDGE0_EXECUTION_TIMEOUT'));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(providerError('JUDGE0_EXECUTION_TIMEOUT'));
+    };
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 module.exports = {
-  isAvailable,
+  isConfiguredForExecution,
+  getConfiguredLanguages,
+  getProviderStatus,
   runSingle,
   runBatch,
   resolveLanguageId,
   getAvailableLanguages,
   normalizeResult,
   mapStatusToVerdict,
+  parseProviderConfiguration,
+  collectBoundedResponse,
 };

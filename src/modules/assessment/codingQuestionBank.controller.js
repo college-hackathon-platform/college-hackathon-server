@@ -26,6 +26,29 @@ const publishQuestion = asyncController(async (req) => {
   return { statusCode: 200, message: 'Coding question published successfully.', data: { question } };
 });
 
+const reviewQuestion = asyncController(async (req) => {
+  const question = await codingQuestionBankService.reviewQuestion(req.user, req.params.questionId, req.body);
+  return {
+    statusCode: 200,
+    message: req.body.action === 'APPROVE' ? 'Coding question approved for publication review.' : 'Coding question rejected.',
+    data: { question },
+  };
+});
+
+const reviewQuestionRights = asyncController(async (req) => {
+  const question = await codingQuestionBankService.reviewQuestionRights(req.user, req.params.questionId, req.body);
+  return { statusCode: 200, message: 'Question redistribution rights status updated.', data: { question } };
+});
+
+const validateQuestion = asyncController(async (req) => {
+  const result = await codingQuestionBankService.validateQuestion(req.user, req.params.questionId, req.body);
+  return {
+    statusCode: 200,
+    message: result.valid ? 'Technical validation passed.' : result.errors.join(' '),
+    data: { validation: result },
+  };
+});
+
 const archiveQuestion = asyncController(async (req) => {
   const question = await codingQuestionBankService.archiveQuestion(req.user, req.params.questionId);
   return { statusCode: 200, message: 'Coding question archived successfully.', data: { question } };
@@ -57,6 +80,11 @@ const getQuestionStats = asyncController(async (req) => {
   return { statusCode: 200, message: 'Question statistics retrieved successfully.', data: { stats } };
 });
 
+const getQuestionBankStats = asyncController(async (req) => {
+  const stats = await codingQuestionBankService.getQuestionBankStats(req.user);
+  return { statusCode: 200, message: 'Coding question bank statistics retrieved successfully.', data: { stats } };
+});
+
 const listSources = asyncController(async (req) => {
   const sources = await codingQuestionBankService.listSources(req.user);
   return { statusCode: 200, message: 'Question sources retrieved successfully.', data: { sources } };
@@ -73,12 +101,16 @@ module.exports = {
   createQuestion,
   updateQuestion,
   publishQuestion,
+  reviewQuestion,
+  reviewQuestionRights,
+  validateQuestion,
   archiveQuestion,
   restoreQuestion,
   importQuestions,
   getImportHistory,
   getFacets,
   getQuestionStats,
+  getQuestionBankStats,
   listSources,
   createSource,
 };

@@ -122,18 +122,22 @@ router.get('/coding-contests/:contestId/registrations/analytics', codingRegistra
 router.get('/coding-contests/:contestId/leaderboard', codingContestController.getContestLeaderboard);
 router.get('/coding-contests/:contestId/security-events', codingSecurityController.getViolations);
 
+router.get('/coding-questions/statistics', codingQuestionBankController.getQuestionBankStats);
 router.get('/coding-questions', codingQuestionBankController.listQuestions);
+router.get('/coding-questions/import-history', codingQuestionBankController.getImportHistory);
+router.get('/coding-questions/facets', codingQuestionBankController.getFacets);
+router.get('/coding-questions/sources', codingQuestionBankController.listSources);
+router.get('/coding-questions/:questionId/stats', codingQuestionBankController.getQuestionStats);
 router.get('/coding-questions/:questionId', codingQuestionBankController.getQuestion);
 router.post('/coding-questions', codingQuestionBankController.createQuestion);
 router.patch('/coding-questions/:questionId', codingQuestionBankController.updateQuestion);
+router.post('/coding-questions/:questionId/review', codingQuestionBankController.reviewQuestion);
+router.post('/coding-questions/:questionId/rights-review', codingQuestionBankController.reviewQuestionRights);
+router.post('/coding-questions/:questionId/validate', codingQuestionBankController.validateQuestion);
 router.post('/coding-questions/:questionId/publish', codingQuestionBankController.publishQuestion);
 router.post('/coding-questions/:questionId/archive', codingQuestionBankController.archiveQuestion);
 router.post('/coding-questions/:questionId/restore', codingQuestionBankController.restoreQuestion);
 router.post('/coding-questions/import', codingQuestionBankController.importQuestions);
-router.get('/coding-questions/import-history', codingQuestionBankController.getImportHistory);
-router.get('/coding-questions/facets', codingQuestionBankController.getFacets);
-router.get('/coding-questions/:questionId/stats', codingQuestionBankController.getQuestionStats);
-router.get('/coding-questions/sources', codingQuestionBankController.listSources);
 router.post('/coding-questions/sources', codingQuestionBankController.createSource);
 
 router.get('/users/statistics', adminController.getStatistics);

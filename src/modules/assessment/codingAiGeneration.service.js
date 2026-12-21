@@ -5,6 +5,7 @@ const { createProvider } = require('../ai');
 const { loadAIConfig } = require('../ai/validators/aiConfig.validation');
 const { reserveGenerationQuota } = require('../ai/services/aiQuota.service');
 const { httpError } = require('./assessment.access');
+const { SUPPORTED_LANGUAGES } = require('./codingLanguages');
 
 const SCHEMA = {
   type: 'object', properties: {
@@ -13,11 +14,11 @@ const SCHEMA = {
         type: 'object', properties: {
           title: { type: 'string' }, statement: { type: 'string' }, inputFormat: { type: 'string' }, outputFormat: { type: 'string' }, constraints: { type: 'string' },
           difficulty: { type: 'string', enum: ['EASY', 'MEDIUM', 'HARD'] }, marks: { type: 'number' },
-          supportedLanguages: { type: 'array', items: { type: 'string', enum: ['c', 'cpp', 'java', 'python', 'javascript', 'csharp', 'go'] } },
+          supportedLanguages: { type: 'array', items: { type: 'string', enum: SUPPORTED_LANGUAGES } },
           timeLimitMs: { type: 'number' }, memoryLimitKb: { type: 'number' }, comparisonMode: { type: 'string', enum: ['EXACT', 'TRIMMED', 'TOKEN'] },
           sampleTestCases: { type: 'array', items: { type: 'object', properties: { input: { type: 'string' }, output: { type: 'string' } }, required: ['input', 'output'], additionalProperties: false } },
           hiddenTestCases: { type: 'array', items: { type: 'object', properties: { input: { type: 'string' }, output: { type: 'string' } }, required: ['input', 'output'], additionalProperties: false } },
-          referenceSolution: { type: 'string' }, referenceLanguage: { type: 'string' }, explanation: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } },
+          referenceSolution: { type: 'string' }, referenceLanguage: { type: 'string', enum: SUPPORTED_LANGUAGES }, explanation: { type: 'string' }, tags: { type: 'array', items: { type: 'string' } },
         }, required: ['title', 'statement', 'inputFormat', 'outputFormat', 'constraints', 'difficulty', 'marks', 'supportedLanguages', 'timeLimitMs', 'memoryLimitKb', 'sampleTestCases', 'hiddenTestCases', 'referenceSolution', 'referenceLanguage', 'explanation', 'tags'], additionalProperties: false
       }
     },
@@ -36,9 +37,11 @@ function validateQuestion(q, { topic, difficulty, count }) {
   if (!['EASY', 'MEDIUM', 'HARD'].includes(q?.difficulty)) issues.push('Difficulty is invalid.');
   if (!Number.isFinite(q?.marks) || q.marks <= 0) issues.push('Marks must be positive.');
   if (!Array.isArray(q?.supportedLanguages) || !q.supportedLanguages.length) issues.push('At least one supported language is required.');
+  else if (q.supportedLanguages.some((language) => !SUPPORTED_LANGUAGES.includes(language))) issues.push('Supported languages must use the Coding Arena language allowlist.');
   if (!Number.isInteger(q?.timeLimitMs) || q.timeLimitMs < 100 || q.timeLimitMs > 30000) issues.push('Time limit must be 100–30000 ms.');
   if (!Number.isInteger(q?.memoryLimitKb) || q.memoryLimitKb < 16384) issues.push('Memory limit is invalid.');
   if (!text('referenceSolution', 50000)) issues.push('Reference solution is required.');
+  if (!SUPPORTED_LANGUAGES.includes(q?.referenceLanguage)) issues.push('Reference solution language must use the Coding Arena language allowlist.');
   if (!text('explanation', 10000)) issues.push('Explanation is required.');
   if (!Array.isArray(q?.tags) || !q.tags.some((tag) => String(tag).toLowerCase().includes(topic.toLowerCase().split(' ')[0]))) issues.push('Tags must include the requested topic.');
   for (const field of ['sampleTestCases', 'hiddenTestCases']) {

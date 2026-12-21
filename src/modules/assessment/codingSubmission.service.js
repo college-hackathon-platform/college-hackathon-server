@@ -2,6 +2,9 @@ const prisma = require('../../config/database');
 const { z } = require('zod');
 const { httpError } = require('./assessment.access');
 const judge0 = require('../../services/judge0.service');
+const { getCodingExecutionReadiness, isCodingExecutionAvailable } = require('../../services/codingExecutionReadiness');
+const codingSecurityService = require('./codingSecurity.service');
+const { SUPPORTED_LANGUAGES } = require('./codingLanguages');
 
 const uuid = z.string().uuid();
 
@@ -15,6 +18,133 @@ const VERDICT_SCORES = {
   RUNTIME_ERROR: 0,
   SYSTEM_ERROR: 0,
 };
+
+const MAX_SOURCE_CODE_BYTES = 64 * 1024;
+const MAX_CUSTOM_INPUT_BYTES = 100000;
+const MAX_SAMPLE_CASES = 10;
+const MAX_SAMPLE_AGGREGATE_BYTES = 512 * 1024;
+const MAX_RUN_EXECUTION_MS = 60000;
+
+const runPayloadSchema = z.object({
+  sourceCode: z.string().superRefine((value, ctx) => {
+    if (!value.trim()) ctx.addIssue({ code: 'custom', message: 'Source code is required.' });
+    if (Buffer.byteLength(value, 'utf8') > MAX_SOURCE_CODE_BYTES) ctx.addIssue({ code: 'custom', message: 'Source code exceeds the 64 KiB limit.' });
+  }),
+  language: z.string().trim().toLowerCase().pipe(z.enum(SUPPORTED_LANGUAGES)),
+  customInput: z.string().optional(),
+}).strict().superRefine((request, ctx) => {
+  if (request.customInput !== undefined && Buffer.byteLength(request.customInput, 'utf8') > MAX_CUSTOM_INPUT_BYTES) {
+    ctx.addIssue({ code: 'custom', path: ['customInput'], message: 'Custom input exceeds the 100 KB limit.' });
+  }
+});
+
+const submitPayloadSchema = z.object({
+  sourceCode: z.string().superRefine((value, ctx) => {
+    if (!value.trim()) ctx.addIssue({ code: 'custom', message: 'Source code is required.' });
+    if (Buffer.byteLength(value, 'utf8') > MAX_SOURCE_CODE_BYTES) ctx.addIssue({ code: 'custom', message: 'Source code exceeds the 64 KiB limit.' });
+  }),
+  language: z.string().trim().toLowerCase().pipe(z.enum(SUPPORTED_LANGUAGES)),
+}).strict();
+
+const runExecutionResultSchema = z.object({
+  passed: z.boolean().nullable(),
+  verdict: z.enum(['ACCEPTED', 'WRONG_ANSWER', 'TIME_LIMIT_EXCEEDED', 'MEMORY_LIMIT_EXCEEDED', 'COMPILATION_ERROR', 'RUNTIME_ERROR', 'SYSTEM_ERROR', 'QUEUED', 'RUNNING']),
+  executionStatus: z.enum(['QUEUED', 'RUNNING', 'COMPLETED']),
+  timeMs: z.number().finite().nonnegative().nullable(),
+  memoryKb: z.number().finite().nonnegative().nullable(),
+  stdout: z.string(),
+  stderr: z.string(),
+  compileOutput: z.string(),
+  stdoutTruncated: z.boolean(),
+  stderrTruncated: z.boolean(),
+  compileOutputTruncated: z.boolean(),
+  outputTruncated: z.boolean(),
+}).superRefine((result, ctx) => {
+  const nonTerminal = result.executionStatus === 'QUEUED' || result.executionStatus === 'RUNNING';
+  if (nonTerminal) {
+    if (result.verdict !== result.executionStatus || result.passed !== null) {
+      ctx.addIssue({ code: 'custom', message: 'Non-terminal execution status and verdict must match.' });
+    }
+  } else if (['QUEUED', 'RUNNING'].includes(result.verdict)
+    || typeof result.passed !== 'boolean'
+    || result.passed !== (result.verdict === 'ACCEPTED')) {
+    ctx.addIssue({ code: 'custom', message: 'Completed execution status and verdict are inconsistent.' });
+  }
+});
+
+const sampleCasesSchema = z.array(z.object({
+  position: z.number().int().optional(),
+  input: z.string(),
+  expectedOutput: z.string(),
+})).max(MAX_SAMPLE_CASES, `At most ${MAX_SAMPLE_CASES} sample cases may run at once.`).superRefine((testCases, ctx) => {
+  let totalBytes = 0;
+  testCases.forEach((testCase, index) => {
+    const inputBytes = Buffer.byteLength(testCase.input, 'utf8');
+    const expectedBytes = Buffer.byteLength(testCase.expectedOutput, 'utf8');
+    if (inputBytes > MAX_CUSTOM_INPUT_BYTES) ctx.addIssue({ code: 'custom', path: [index, 'input'], message: 'Sample input exceeds the 100 KB limit.' });
+    if (expectedBytes > MAX_CUSTOM_INPUT_BYTES) ctx.addIssue({ code: 'custom', path: [index, 'expectedOutput'], message: 'Sample expected output exceeds the 100 KB limit.' });
+    totalBytes += inputBytes + expectedBytes;
+  });
+  if (totalBytes > MAX_SAMPLE_AGGREGATE_BYTES) {
+    ctx.addIssue({ code: 'custom', message: 'Sample input and output exceed the 512 KiB aggregate limit.' });
+  }
+});
+
+function validateRunPayload(payload) {
+  return runPayloadSchema.parse(payload);
+}
+
+function validateRunIdentifiers(contestId, problemId) {
+  return { contestId: uuid.parse(contestId), problemId: uuid.parse(problemId) };
+}
+
+function validateSampleCases(testCases) {
+  return sampleCasesSchema.parse(testCases);
+}
+
+function createExecutionAdmission(maxConcurrent = 4) {
+  if (!Number.isSafeInteger(maxConcurrent) || maxConcurrent < 1) throw new TypeError('maxConcurrent must be a positive integer.');
+  let activeExecutions = 0;
+  return {
+    acquire() {
+      if (activeExecutions >= maxConcurrent) {
+        throw httpError(429, 'Code execution capacity is busy. Please retry shortly.', { retryAfterSeconds: 1 });
+      }
+      activeExecutions += 1;
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        activeExecutions = Math.max(0, activeExecutions - 1);
+      };
+    },
+  };
+}
+
+const executionAdmission = createExecutionAdmission(4);
+
+function createRunExecutionContext() {
+  const controller = new AbortController();
+  const deadlineAt = Date.now() + MAX_RUN_EXECUTION_MS;
+  const timer = setTimeout(() => controller.abort(), MAX_RUN_EXECUTION_MS);
+  return {
+    context: { signal: controller.signal, deadlineAt },
+    clear: () => clearTimeout(timer),
+  };
+}
+
+function providerUnavailableError(code, message = 'Code execution service is unavailable. Please try again later.') {
+  const error = httpError(503, message);
+  error.origin = 'judge0';
+  error.code = code;
+  return error;
+}
+
+function validateRunExecutionResult(result) {
+  const parsed = runExecutionResultSchema.safeParse(result);
+  if (!parsed.success) throw providerUnavailableError('JUDGE0_MALFORMED_RESPONSE');
+  return parsed.data;
+}
 
 function requireAdminOrFaculty(actor) {
   if (!['ADMIN', 'FACULTY'].includes(actor?.role)) {
@@ -42,137 +172,132 @@ async function getProblemForContest(tx, problemId, contestId) {
 }
 
 async function runCustomCode(actor, contestId, problemId, payload) {
-  if (!judge0.isAvailable()) {
-    throw httpError(503, 'Code execution service is unavailable. Please try again later.');
+  if (actor?.role !== 'STUDENT') throw httpError(403, 'Only students can run code.');
+  validateRunIdentifiers(contestId, problemId);
+  const request = validateRunPayload(payload);
+  if (!isCodingExecutionAvailable()) throw providerUnavailableError('JUDGE0_NOT_CONFIGURED', getCodingExecutionReadiness().message);
+
+  const releaseExecution = executionAdmission.acquire();
+  const runExecution = createRunExecutionContext();
+  try {
+    const { sourceCode, language, customInput } = request;
+
+    const contest = await codingSecurityService.getContestAccess(prisma, actor, contestId);
+    const [problem, participant, now] = await Promise.all([
+      prisma.codingProblem.findUnique({
+        where: { id: problemId },
+        include: { testCases: { where: { isSample: true }, orderBy: { position: 'asc' }, take: MAX_SAMPLE_CASES + 1 } },
+      }),
+      prisma.codingContestParticipant.findUnique({ where: { contestId_userId: { contestId, userId: actor.id } }, select: { startedAt: true } }),
+      codingSecurityService.getDatabaseNow(prisma),
+    ]);
+    const { registration } = await codingSecurityService.assertStudentEligibility(prisma, actor, contest, now);
+    if (!problem || problem.contestId !== contestId) throw httpError(404, 'Problem not found in this contest.');
+    if (registration?.status !== 'APPROVED') throw httpError(403, 'Approved registration is required to run code.');
+    codingSecurityService.assertContestExecutionWindow(contest, participant, now);
+
+    const contestLanguages = (contest.allowedLanguages || []).map((item) => String(item).toLowerCase());
+    const problemLanguages = (problem.languages || []).map((item) => String(item).toLowerCase());
+    if ((problemLanguages.length && !problemLanguages.includes(language)) || (contestLanguages.length && !contestLanguages.includes(language))) {
+      throw httpError(422, 'This programming language is not allowed for this problem.');
+    }
+    if (!judge0.isConfiguredForExecution()) throw providerUnavailableError('JUDGE0_NOT_CONFIGURED');
+    if (!judge0.getConfiguredLanguages().includes(language)) throw httpError(422, 'This language is not configured for Run execution.');
+
+    const sampleCases = validateSampleCases(problem.testCases || []);
+    const timeLimitMs = problem.timeLimitMs || 2000;
+    const memoryLimitKb = problem.memoryLimitKb || 262144;
+    const results = [];
+
+    if (sampleCases.length > 0) {
+      const tcResults = await judge0.runBatch({
+        sourceCode,
+        languageName: language,
+        testCases: sampleCases,
+        timeLimitMs,
+        memoryLimitKb,
+        executionContext: runExecution.context,
+      });
+      if (!Array.isArray(tcResults) || tcResults.length !== sampleCases.length) throw providerUnavailableError('JUDGE0_MALFORMED_BATCH_RESPONSE');
+
+      results.push({
+        type: 'sample',
+        testCases: sampleCases.map((testCase, index) => {
+          const result = validateRunExecutionResult(tcResults[index]);
+          return {
+            position: testCase.position,
+            passed: result.passed,
+            verdict: result.verdict,
+            executionStatus: result.executionStatus,
+            timeMs: result.timeMs,
+            memoryKb: result.memoryKb,
+            stdout: result.stdout,
+            stderr: result.stderr,
+            compileOutput: result.compileOutput,
+            stdoutTruncated: result.stdoutTruncated,
+            stderrTruncated: result.stderrTruncated,
+            compileOutputTruncated: result.compileOutputTruncated,
+            outputTruncated: result.outputTruncated,
+          };
+        }),
+      });
+    }
+
+    if (customInput !== undefined) {
+      const customResult = validateRunExecutionResult(await judge0.runSingle({
+        sourceCode,
+        languageName: language,
+        stdin: customInput,
+        timeLimitMs,
+        memoryLimitKb,
+        executionContext: runExecution.context,
+      }));
+      results.push({
+        type: 'custom',
+        input: customInput,
+        passed: customResult.passed,
+        verdict: customResult.verdict,
+        executionStatus: customResult.executionStatus,
+        timeMs: customResult.timeMs,
+        memoryKb: customResult.memoryKb,
+        stdout: customResult.stdout,
+        stderr: customResult.stderr,
+        compileOutput: customResult.compileOutput,
+        stdoutTruncated: customResult.stdoutTruncated,
+        stderrTruncated: customResult.stderrTruncated,
+        compileOutputTruncated: customResult.compileOutputTruncated,
+        outputTruncated: customResult.outputTruncated,
+      });
+    }
+
+    return { results };
+  } finally {
+    runExecution.clear();
+    releaseExecution();
   }
-
-  uuid.parse(contestId);
-  uuid.parse(problemId);
-
-  const { sourceCode, language, customInput } = payload;
-
-  if (!sourceCode || typeof sourceCode !== 'string') {
-    throw httpError(422, 'Source code is required.');
-  }
-  if (!language || typeof language !== 'string') {
-    throw httpError(422, 'Programming language is required.');
-  }
-
-  const [problem, contest, registration, participant] = await Promise.all([
-    prisma.codingProblem.findUnique({ where: { id: problemId }, include: { testCases: { where: { isSample: true }, orderBy: { position: 'asc' } } } }),
-    prisma.codingContest.findUnique({ where: { id: contestId }, select: { status: true, startsAt: true, endsAt: true, allowedLanguages: true } }),
-    prisma.codingRegistration.findUnique({ where: { contestId_userId: { contestId, userId: actor.id } }, select: { status: true } }),
-    prisma.codingContestParticipant.findUnique({ where: { contestId_userId: { contestId, userId: actor.id } }, select: { startedAt: true } }),
-  ]);
-  if (!contest || !problem || problem.contestId !== contestId) throw httpError(404, 'Problem not found in this contest.');
-  if (contest.status !== 'PUBLISHED' && contest.status !== 'PAUSED') throw httpError(409, 'Contest is not accepting code runs.');
-  if (contest.startsAt && contest.startsAt > new Date()) throw httpError(409, 'Contest has not started yet.');
-  if (contest.endsAt && contest.endsAt <= new Date()) throw httpError(409, 'Contest has ended.');
-  if (registration?.status !== 'APPROVED') throw httpError(403, 'Approved registration is required to run code.');
-  if (!participant?.startedAt) throw httpError(409, 'Start the contest before running code.');
-  if ((problem.languages?.length && !problem.languages.map((item) => item.toLowerCase()).includes(language.toLowerCase())) || (contest.allowedLanguages?.length && !contest.allowedLanguages.includes(language.toLowerCase()))) throw httpError(422, 'This programming language is not allowed for this problem.');
-
-  const timeLimitMs = problem.timeLimitMs || 2000;
-  const memoryLimitKb = problem.memoryLimitKb || 262144;
-
-  const results = [];
-
-  // Run sample test cases
-  if (problem.testCases && problem.testCases.length > 0) {
-    const tcResults = await judge0.runBatch({
-      sourceCode,
-      languageName: language,
-      testCases: problem.testCases.map((tc) => ({
-        input: tc.input,
-        expectedOutput: tc.expectedOutput,
-      })),
-      timeLimitMs,
-      memoryLimitKb,
-    });
-
-    results.push({
-      type: 'sample',
-      testCases: problem.testCases.map((tc, idx) => ({
-        position: tc.position,
-        passed: tcResults[idx]?.passed || false,
-        timeMs: tcResults[idx]?.timeMs || null,
-        memoryKb: tcResults[idx]?.memoryKb || null,
-        stdout: tcResults[idx]?.stdout || '',
-        stderr: tcResults[idx]?.stderr || '',
-        compileOutput: tcResults[idx]?.compileOutput || '',
-      })),
-    });
-  }
-
-  // Run custom input if provided
-  if (customInput) {
-    const customResult = await judge0.runSingle({
-      sourceCode,
-      languageName: language,
-      stdin: customInput,
-      timeLimitMs,
-      memoryLimitKb,
-    });
-
-    results.push({
-      type: 'custom',
-      input: customInput,
-      passed: customResult.passed,
-      timeMs: customResult.timeMs,
-      memoryKb: customResult.memoryKb,
-      stdout: customResult.stdout,
-      stderr: customResult.stderr,
-      compileOutput: customResult.compileOutput,
-    });
-  }
-
-  return { results };
 }
 
 async function submitSolution(actor, contestId, problemId, payload) {
-  if (actor.role !== 'STUDENT') throw httpError(403, 'Only students can submit solutions.');
+  if (actor?.role !== 'STUDENT') throw httpError(403, 'Only students can submit solutions.');
   uuid.parse(contestId);
   uuid.parse(problemId);
-
-  const { sourceCode, language, attemptNumber = 1 } = payload;
-
-  if (!sourceCode || typeof sourceCode !== 'string') {
-    throw httpError(422, 'Source code is required.');
-  }
-  if (!language || typeof language !== 'string') {
-    throw httpError(422, 'Programming language is required.');
-  }
+  const { sourceCode, language } = submitPayloadSchema.parse(payload);
+  if (!isCodingExecutionAvailable()) throw providerUnavailableError('JUDGE0_NOT_CONFIGURED', getCodingExecutionReadiness().message);
 
   return prisma.$transaction(async (tx) => {
     // Lock contest to check status and deadline
     await tx.$queryRaw`SELECT "id" FROM "CodingContest" WHERE "id" = ${contestId}::uuid FOR UPDATE`;
 
-    const contest = await tx.codingContest.findUnique({
-      where: { id: contestId },
-      include: { problems: { where: { id: problemId } } },
-    });
+    const contest = await codingSecurityService.getContestAccess(tx, actor, contestId);
+    const now = await codingSecurityService.getDatabaseNow(tx);
 
-    if (!contest) throw httpError(404, 'Contest not found.');
-    if (!['PUBLISHED', 'PAUSED'].includes(contest.status)) {
-      throw httpError(409, 'This contest is not currently accepting submissions.');
-    }
-
-    // Server-side deadline enforcement
-    const now = new Date();
-    if (contest.endsAt && contest.endsAt <= now) {
-      throw httpError(409, 'Contest has ended. No new submissions are accepted.');
-    }
-
-    // Check registration
-    const registration = await tx.codingRegistration.findUnique({
-      where: { contestId_userId: { contestId, userId: actor.id } },
-    });
+    const { registration } = await codingSecurityService.assertStudentEligibility(tx, actor, contest, now);
 
     if (!registration || registration.status !== 'APPROVED') {
       throw httpError(403, 'An approved contest registration is required for submission.');
     }
     const participant = await tx.codingContestParticipant.findUnique({ where: { contestId_userId: { contestId, userId: actor.id } }, select: { id: true, startedAt: true } });
-    if (!participant?.startedAt) throw httpError(409, 'Start the contest before submitting a solution.');
+    codingSecurityService.assertContestExecutionWindow(contest, participant, now);
     const problem = await tx.codingProblem.findUnique({
       where: { id: problemId },
       include: { testCases: { orderBy: { position: 'asc' } } },
@@ -190,6 +315,12 @@ async function submitSolution(actor, contestId, problemId, payload) {
     if (submissionCount >= contest.maxAttempts) {
       throw httpError(409, `Maximum attempts (${contest.maxAttempts}) reached for this problem.`);
     }
+    const lastSubmission = await tx.codingContestSubmission.findFirst({
+      where: { contestId, problemId, userId: actor.id },
+      orderBy: { attemptNumber: 'desc' },
+      select: { attemptNumber: true },
+    });
+    const attemptNumber = (lastSubmission?.attemptNumber || 0) + 1;
 
     // Create submission record
     const submission = await tx.codingContestSubmission.create({
@@ -226,11 +357,21 @@ async function submitSolution(actor, contestId, problemId, payload) {
   }, { isolationLevel: 'Serializable' });
 }
 
-async function getSubmissionStatus(actor, submissionId) {
+async function getSubmissionStatus(actor, contestId, submissionId) {
+  if (!['ADMIN', 'FACULTY', 'STUDENT'].includes(actor?.role)) throw httpError(403, 'Access denied.');
+  uuid.parse(contestId);
   uuid.parse(submissionId);
 
-  const submission = await prisma.codingContestSubmission.findUnique({
-    where: { id: submissionId },
+  const where = actor.role === 'STUDENT'
+    ? {
+      id: submissionId,
+      contestId,
+      userId: actor.id,
+      contest: { is: codingSecurityService.studentContestAccessWhere(actor.id) },
+    }
+    : { id: submissionId, contestId };
+  const submission = await prisma.codingContestSubmission.findFirst({
+    where,
     include: {
       problem: { select: { id: true, title: true } },
       judgeJob: true,
@@ -242,7 +383,10 @@ async function getSubmissionStatus(actor, submissionId) {
   if (actor.role === 'FACULTY') {
     const contest = await prisma.codingContest.findUnique({ where: { id: submission.contestId }, select: { creatorId: true, assignment: { select: { facultyId: true } } } });
     if (!contest || (contest.creatorId !== actor.id && contest.assignment?.facultyId !== actor.id)) throw httpError(403, 'You do not have permission to view this submission.');
-  } else if (actor.role !== 'ADMIN' && submission.userId !== actor.id) throw httpError(403, 'You do not have permission to view this submission.');
+  } else if (actor.role === 'STUDENT') {
+    const participant = await prisma.codingContestParticipant.findUnique({ where: { contestId_userId: { contestId, userId: actor.id } }, select: { id: true } });
+    if (!participant || (submission.participantId && participant.id !== submission.participantId)) throw httpError(404, 'Submission not found.');
+  }
   if (actor.role === 'STUDENT') {
     return { id: submission.id, contestId: submission.contestId, problemId: submission.problemId, problem: submission.problem, language: submission.language, verdict: submission.verdict, score: Number(submission.score), passedTestCases: submission.passedTestCases, totalTestCases: submission.totalTestCases, executionTimeMs: submission.executionTimeMs, memoryUsedKb: submission.memoryUsedKb, compileOutput: submission.compileOutput, createdAt: submission.createdAt, judgedAt: submission.judgedAt };
   }
@@ -252,6 +396,7 @@ async function getSubmissionStatus(actor, submissionId) {
 async function rejudgeSubmission(actor, submissionId) {
   requireAdminOrFaculty(actor);
   uuid.parse(submissionId);
+  if (!isCodingExecutionAvailable()) throw providerUnavailableError('JUDGE0_NOT_CONFIGURED', getCodingExecutionReadiness().message);
 
   return prisma.$transaction(async (tx) => {
     const submission = await tx.codingContestSubmission.findUnique({
@@ -329,10 +474,17 @@ async function listSubmissions(actor, contestId, filters = {}) {
 }
 
 async function getContestLeaderboard(actor, contestId) {
-  requireAdminOrFaculty(actor);
   uuid.parse(contestId);
 
-  await getContestForManagement(prisma, contestId, actor);
+  if (actor?.role === 'STUDENT') {
+    const contest = await codingSecurityService.getContestAccess(prisma, actor, contestId);
+    if (!contest.resultsReleased) throw httpError(403, 'Contest results have not been released yet.');
+    const participant = await prisma.codingContestParticipant.findUnique({ where: { contestId_userId: { contestId, userId: actor.id } }, select: { id: true } });
+    if (!participant) throw httpError(403, 'An authorized contest participation is required to view the leaderboard.');
+  } else {
+    requireAdminOrFaculty(actor);
+    await getContestForManagement(prisma, contestId, actor);
+  }
 
   const participants = await prisma.codingContestParticipant.findMany({
     where: { contestId },
@@ -361,4 +513,8 @@ module.exports = {
   rejudgeSubmission,
   listSubmissions,
   getContestLeaderboard,
+  validateRunPayload,
+  validateRunIdentifiers,
+  validateSampleCases,
+  createExecutionAdmission,
 };

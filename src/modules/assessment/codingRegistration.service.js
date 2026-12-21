@@ -4,6 +4,30 @@ const { httpError } = require('./assessment.access');
 
 const uuid = z.string().uuid();
 
+function evaluateContestEligibility(contest, profile) {
+  const missingProfileFields = [];
+  const ineligibleMessages = [];
+
+  if (contest.eligibleBranches?.length) {
+    if (!profile?.branch) missingProfileFields.push('branch');
+    else if (!contest.eligibleBranches.includes(profile.branch)) ineligibleMessages.push('Your branch is not eligible for this contest.');
+  }
+  if (contest.eligibleBatches?.length) {
+    if (!profile?.batch) missingProfileFields.push('batch');
+    else if (!contest.eligibleBatches.includes(profile.batch)) ineligibleMessages.push('Your batch is not eligible for this contest.');
+  }
+  if (contest.eligibleYears?.length) {
+    if (!profile?.graduationYear) missingProfileFields.push('graduation year');
+    else if (!contest.eligibleYears.includes(profile.graduationYear)) ineligibleMessages.push('Your year is not eligible for this contest.');
+  }
+
+  const message = missingProfileFields.length
+    ? `Complete your student profile with the required ${missingProfileFields.join(', ')} information to register.`
+    : (ineligibleMessages[0] || null);
+
+  return { eligible: !message, message, missingProfileFields };
+}
+
 function requireAdminOrFaculty(actor) {
   if (!['ADMIN', 'FACULTY'].includes(actor?.role)) {
     throw httpError(403, 'Access denied.');
@@ -19,7 +43,7 @@ async function getContestForManagement(tx, contestId, actor) {
   return contest;
 }
 
-async function registerStudent(actor, contestId, payload = {}) {
+async function registerStudent(actor, contestId) {
   if (actor.role !== 'STUDENT') throw httpError(403, 'Only students can register for contests.');
   uuid.parse(contestId);
 
@@ -32,13 +56,19 @@ async function registerStudent(actor, contestId, payload = {}) {
     if (!['PUBLISHED'].includes(contest.status)) {
       throw httpError(409, 'This contest is not open for registration.');
     }
-    if (contest.visibility === 'INVITATION_ONLY') {
-      throw httpError(403, 'This contest is invitation-only.');
+    if (contest.visibility !== 'PUBLIC') {
+      throw httpError(403, 'This contest is not open for public registration.');
     }
 
     const now = new Date();
-    if (contest.registrationDeadline && contest.registrationDeadline < now) {
+    if (contest.registrationDeadline && contest.registrationDeadline <= now) {
       throw httpError(409, 'Registration deadline has passed.');
+    }
+    if (contest.endsAt && contest.endsAt <= now) {
+      throw httpError(409, 'Registration is closed because the contest has ended.');
+    }
+    if (contest.startsAt && contest.startsAt <= now) {
+      throw httpError(409, 'Registration is closed because the contest has started.');
     }
 
     // Eligibility checks
@@ -52,12 +82,12 @@ async function registerStudent(actor, contestId, payload = {}) {
     }
 
     const profile = await tx.studentProfile.findUnique({ where: { userId: actor.id }, select: { branch: true, batch: true, graduationYear: true } });
-    const branch = profile?.branch || payload?.branch || null;
-    const batch = profile?.batch || payload?.batch || null;
-    const academicYear = profile?.graduationYear || payload?.academicYear || null;
-    if (contest.eligibleBranches?.length && (!branch || !contest.eligibleBranches.includes(branch))) throw httpError(403, 'Your branch is not eligible for this contest.');
-    if (contest.eligibleBatches?.length && (!batch || !contest.eligibleBatches.includes(batch))) throw httpError(403, 'Your batch is not eligible for this contest.');
-    if (contest.eligibleYears?.length && (!academicYear || !contest.eligibleYears.includes(Number(academicYear)))) throw httpError(403, 'Your academic year is not eligible for this contest.');
+    const eligibility = evaluateContestEligibility(contest, profile);
+    if (eligibility.missingProfileFields.length) throw httpError(422, eligibility.message);
+    if (!eligibility.eligible) throw httpError(403, eligibility.message);
+    const branch = profile?.branch || null;
+    const batch = profile?.batch || null;
+    const academicYear = profile?.graduationYear || null;
 
     // registrationApprovalMode is canonical; requiresApproval is the legacy
     // mirror kept in sync by codingContest.service. Fall back to the legacy
@@ -115,9 +145,25 @@ async function cancelRegistration(actor, contestId) {
     if (!registration) throw httpError(404, 'Registration not found.');
     if (registration.status === 'CANCELLED') throw httpError(409, 'Registration is already cancelled.');
 
-    const contest = await tx.codingContest.findUnique({ where: { id: contestId } });
-    if (contest?.status === 'PUBLISHED' && contest.startsAt && contest.startsAt <= new Date()) {
-      throw httpError(409, 'Cannot cancel registration after the contest has started.');
+    const [contest, participant] = await Promise.all([
+      tx.codingContest.findUnique({
+        where: { id: contestId },
+        select: { startsAt: true, endsAt: true },
+      }),
+      tx.codingContestParticipant.findUnique({
+        where: { contestId_userId: { contestId, userId: actor.id } },
+        select: { startedAt: true },
+      }),
+    ]);
+    if (!contest) throw httpError(404, 'Contest not found.');
+
+    const now = new Date();
+    if (
+      participant?.startedAt
+      || (contest.startsAt && contest.startsAt <= now)
+      || (contest.endsAt && contest.endsAt <= now)
+    ) {
+      throw httpError(409, 'Cannot cancel registration after the contest has started or ended.');
     }
 
     return tx.codingRegistration.update({
@@ -253,6 +299,7 @@ async function getRegistrationAnalytics(actor, contestId) {
 
 module.exports = {
   registerStudent,
+  evaluateContestEligibility,
   cancelRegistration,
   reviewRegistration,
   listRegistrations,

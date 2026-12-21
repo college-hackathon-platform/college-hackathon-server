@@ -9,6 +9,21 @@ function safeErrorMessage(error) {
 }
 
 function handleControllerError(error, res, req, requestId) {
+  if (error?.origin === 'judge0') {
+    console.warn('[Code execution provider unavailable]', JSON.stringify({
+      requestId,
+      endpoint: req?.originalUrl?.split('?')[0] || null,
+      statusCode: 503,
+      errorCategory: error.code || 'JUDGE0_PROVIDER_ERROR',
+    }));
+    return res.status(503).json({
+      success: false,
+      message: 'Code execution service is unavailable. Please try again later.',
+      errors: { code: 'EXECUTION_PROVIDER_UNAVAILABLE', requestId },
+      requestId,
+    });
+  }
+
   if (error?.origin === 'gemini' || error?.code?.startsWith?.('AI_')) {
     const statusCode = error.statusCode && error.statusCode >= 400 && error.statusCode < 500
       ? error.statusCode
@@ -68,6 +83,9 @@ function handleControllerError(error, res, req, requestId) {
   }
 
   if (error?.statusCode && error.statusCode < 500) {
+    if (error.statusCode === 429 && error.errors?.retryAfterSeconds) {
+      res.setHeader('Retry-After', String(error.errors.retryAfterSeconds));
+    }
     return res.status(error.statusCode).json({
       success: false,
       message: error.message,

@@ -3,3 +3,8 @@ node_modules
 .env
 
 /generated/prisma
+.venv/
+__pycache__/
+scripts/question-ingestion/.venv/
+scripts/question-ingestion/reports/*.json
+datasets/code_contests/*.parquet

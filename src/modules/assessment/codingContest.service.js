@@ -2,8 +2,12 @@ const prisma = require('../../config/database');
 const { z } = require('zod');
 const { httpError } = require('./assessment.access');
 const { audit } = require('./creationWorkflow.service');
+const codingSecurityService = require('./codingSecurity.service');
+const codingRegistrationService = require('./codingRegistration.service');
+const { SUPPORTED_LANGUAGES } = require('./codingLanguages');
 
 const uuidSchema = z.string().uuid();
+const codingLanguageSchema = z.string().trim().toLowerCase().pipe(z.enum(SUPPORTED_LANGUAGES));
 const decimalScore = z.number().finite().min(0).max(99999.99);
 const positiveMarks = decimalScore.refine((v) => v > 0, 'Marks must be positive.');
 const registrationApprovalModeSchema = z.enum(['MANUAL', 'AUTOMATIC']);
@@ -16,7 +20,7 @@ const createContestSchema = z.object({
   startsAt: z.union([z.string().datetime({ offset: true }).transform((v) => new Date(v)), z.literal(null)]).optional(),
   endsAt: z.union([z.string().datetime({ offset: true }).transform((v) => new Date(v)), z.literal(null)]).optional(),
   durationMinutes: z.number().int().min(1).max(1440).optional().default(60),
-  allowedLanguages: z.array(z.string().trim().toLowerCase()).min(1, 'Select at least one allowed programming language.').default(['javascript', 'python', 'cpp', 'java']),
+  allowedLanguages: z.array(codingLanguageSchema).min(1, 'Select at least one allowed programming language.').default([...SUPPORTED_LANGUAGES]),
   scoringConfig: z.record(z.string(), z.any()).optional().default({}),
   maxProblems: z.number().int().min(1).max(50).optional().default(10),
   registrationApprovalMode: registrationApprovalModeSchema.optional(),
@@ -34,7 +38,7 @@ const updateContestSchema = z.object({
   startsAt: z.union([z.string().datetime({ offset: true }).transform((v) => new Date(v)), z.literal(null)]).optional(),
   endsAt: z.union([z.string().datetime({ offset: true }).transform((v) => new Date(v)), z.literal(null)]).optional(),
   durationMinutes: z.number().int().min(1).max(1440).optional(),
-  allowedLanguages: z.array(z.string().trim().toLowerCase()).min(1).optional(),
+  allowedLanguages: z.array(codingLanguageSchema).min(1).optional(),
   scoringConfig: z.record(z.string(), z.any()).optional(),
   maxProblems: z.number().int().min(1).max(50).optional(),
   registrationApprovalMode: registrationApprovalModeSchema.optional(),
@@ -65,9 +69,9 @@ const createProblemSchema = z.object({
     output: z.string(),
     explanation: z.string().optional(),
   })).optional().default([]),
-  difficulty: z.enum(['EASY', 'MEDIUM', 'HARD']).default('EASY'),
+  difficulty: z.enum(['EASY', 'MEDIUM', 'HARD', 'UNRATED']).default('EASY'),
   marks: positiveMarks.default(10),
-  languages: z.array(z.string().trim().toLowerCase()).optional().default([]),
+  languages: z.array(codingLanguageSchema).optional().default([]),
   testCases: z.array(testCaseInputSchema).optional().default([]),
 }).strict();
 
@@ -83,14 +87,21 @@ const updateProblemSchema = z.object({
     output: z.string(),
     explanation: z.string().optional(),
   })).optional(),
-  difficulty: z.enum(['EASY', 'MEDIUM', 'HARD']).optional(),
+  difficulty: z.enum(['EASY', 'MEDIUM', 'HARD', 'UNRATED']).optional(),
   marks: positiveMarks.optional(),
-  languages: z.array(z.string().trim().toLowerCase()).optional(),
+  languages: z.array(codingLanguageSchema).optional(),
 }).strict().refine((v) => Object.keys(v).length > 0, 'Provide at least one field to update.');
 
 const contestStatusSchema = z.object({
   status: z.enum(['DRAFT', 'UNDER_REVIEW', 'APPROVED', 'PUBLISHED', 'PAUSED', 'ARCHIVED']),
   reviewNote: z.string().trim().max(2000).optional(),
+}).strict();
+const studentContestListQuerySchema = z.object({
+  page: z.coerce.number().int().min(1).max(100000).default(1),
+  limit: z.coerce.number().int().min(1).max(50).default(20),
+  search: z.string().trim().max(120).optional().default(''),
+  lifecycle: z.enum(['ALL', 'UPCOMING', 'ONGOING', 'COMPLETED']).optional().default('ALL'),
+  registered: z.enum(['true', 'false']).optional().default('false'),
 }).strict();
 
 function normalizeActor(actorInput) {
@@ -98,19 +109,266 @@ function normalizeActor(actorInput) {
   return actorInput || { id: null, role: null };
 }
 
-async function getContestWithAccess(db, contestId, actorInput, { requireEditable = false } = {}) {
+function filterSupportedLanguages(value) {
+  return [...new Set((Array.isArray(value) ? value : [])
+    .filter((language) => typeof language === 'string')
+    .map((language) => language.trim().toLowerCase())
+    .filter((language) => SUPPORTED_LANGUAGES.includes(language)))];
+}
+
+function contestLifecycleStatus(contest, now) {
+  if (contest.endsAt && contest.endsAt <= now) return 'COMPLETED';
+  if (contest.startsAt && contest.startsAt > now) return 'UPCOMING';
+  return 'ONGOING';
+}
+
+function registrationAvailability(contest, registration, eligibility, approvedRegistrationCount, now) {
+  if (contest.status !== 'PUBLISHED') return { available: false, message: 'This contest is not open for registration.' };
+  if (contest.visibility !== 'PUBLIC') return { available: false, message: 'This contest is not open for public registration.' };
+  if (contest.endsAt && contest.endsAt <= now) return { available: false, message: 'Registration is closed because the contest has ended.' };
+  if (contest.startsAt && contest.startsAt <= now) return { available: false, message: 'Registration is closed because the contest has started.' };
+  if (contest.registrationDeadline && contest.registrationDeadline <= now) return { available: false, message: 'The registration deadline has passed.' };
+  if (!eligibility.eligible) return { available: false, message: eligibility.message };
+  if (registration && registration.status !== 'CANCELLED') return { available: false, message: `Your registration is ${registration.status.toLowerCase()}.` };
+  if (contest.maxParticipants && approvedRegistrationCount >= contest.maxParticipants) {
+    return { available: false, message: 'Contest has reached maximum participant capacity.' };
+  }
+  return { available: true, message: null };
+}
+
+async function listStudentContests(actor, filters) {
+  if (!actor.id) throw httpError(403, 'Access denied.');
+  const query = studentContestListQuerySchema.parse(filters);
+  const now = new Date();
+  const conditions = [codingSecurityService.studentContestAccessWhere(actor.id)];
+
+  if (query.search) conditions.push({ title: { contains: query.search, mode: 'insensitive' } });
+  if (query.registered === 'true') {
+    conditions.push({ registrations: { some: { userId: actor.id, status: { not: 'CANCELLED' } } } });
+  }
+  if (query.lifecycle === 'UPCOMING') {
+    conditions.push({
+      startsAt: { gt: now },
+      OR: [{ endsAt: null }, { endsAt: { gt: now } }],
+    });
+  }
+  if (query.lifecycle === 'ONGOING') {
+    conditions.push({
+      AND: [
+        { OR: [{ startsAt: null }, { startsAt: { lte: now } }] },
+        { OR: [{ endsAt: null }, { endsAt: { gt: now } }] },
+      ],
+    });
+  }
+  if (query.lifecycle === 'COMPLETED') conditions.push({ endsAt: { lte: now } });
+
+  const where = { AND: conditions };
+  const [contests, total, profile] = await Promise.all([
+    prisma.codingContest.findMany({
+      where,
+      orderBy: [{ createdAt: 'desc' }, { id: 'asc' }],
+      skip: (query.page - 1) * query.limit,
+      take: query.limit,
+      select: {
+        id: true,
+        title: true,
+        description: true,
+        status: true,
+        startsAt: true,
+        endsAt: true,
+        durationMinutes: true,
+        registrationDeadline: true,
+        registrationApprovalMode: true,
+        requiresApproval: true,
+        maxParticipants: true,
+        eligibleBranches: true,
+        eligibleBatches: true,
+        eligibleYears: true,
+        visibility: true,
+        creator: { select: { name: true } },
+        registrations: {
+          where: { userId: actor.id },
+          select: { status: true, registeredAt: true },
+          take: 1,
+        },
+        _count: { select: { problems: true } },
+      },
+    }),
+    prisma.codingContest.count({ where }),
+    prisma.studentProfile.findUnique({
+      where: { userId: actor.id },
+      select: { branch: true, batch: true, graduationYear: true },
+    }),
+  ]);
+
+  const approvedCounts = contests.length
+    ? await prisma.codingRegistration.groupBy({
+      by: ['contestId'],
+      where: { contestId: { in: contests.map(({ id }) => id) }, status: 'APPROVED' },
+      _count: { _all: true },
+    })
+    : [];
+  const approvedCountByContest = new Map(approvedCounts.map((entry) => [entry.contestId, entry._count._all]));
+
+  return {
+    items: contests.map((contest) => {
+      const registration = contest.registrations[0] || null;
+      const eligibility = codingRegistrationService.evaluateContestEligibility(contest, profile);
+      const availability = registrationAvailability(
+        contest,
+        registration,
+        eligibility,
+        approvedCountByContest.get(contest.id) || 0,
+        now,
+      );
+
+      return {
+        id: contest.id,
+        title: contest.title,
+        description: contest.description,
+        organizerName: contest.creator?.name || null,
+        lifecycleStatus: contestLifecycleStatus(contest, now),
+        startsAt: contest.startsAt,
+        endsAt: contest.endsAt,
+        durationMinutes: contest.durationMinutes,
+        registrationDeadline: contest.registrationDeadline,
+        registrationApprovalMode: contest.registrationApprovalMode || (contest.requiresApproval ? 'MANUAL' : 'AUTOMATIC'),
+        registrationStatus: registration?.status || null,
+        registeredAt: registration?.registeredAt || null,
+        registrationAvailable: availability.available,
+        registrationAvailabilityMessage: availability.message,
+        eligible: eligibility.eligible,
+        eligibilityMessage: eligibility.message,
+        problemCount: contest._count.problems,
+      };
+    }),
+    pagination: {
+      page: query.page,
+      limit: query.limit,
+      total,
+      totalPages: Math.ceil(total / query.limit),
+    },
+  };
+}
+
+async function getStudentContestDetails(actor, contestId) {
+  if (!actor.id) throw httpError(403, 'Access denied.');
+  uuidSchema.parse(contestId);
+  const contest = await prisma.codingContest.findFirst({
+    where: { AND: [{ id: contestId }, codingSecurityService.studentContestAccessWhere(actor.id)] },
+    select: {
+      id: true,
+      title: true,
+      description: true,
+      instructions: true,
+      status: true,
+      startsAt: true,
+      endsAt: true,
+      durationMinutes: true,
+      allowedLanguages: true,
+      registrationDeadline: true,
+      registrationApprovalMode: true,
+      requiresApproval: true,
+      maxAttempts: true,
+      maxParticipants: true,
+      eligibleBranches: true,
+      eligibleBatches: true,
+      eligibleYears: true,
+      rulesVersion: true,
+      resultsReleased: true,
+      visibility: true,
+      creator: { select: { name: true } },
+      _count: { select: { problems: true } },
+    },
+  });
+  if (!contest) throw httpError(404, 'Coding contest not found.');
+
+  const [registration, participant, profile, approvedRegistrationCount] = await Promise.all([
+    prisma.codingRegistration.findUnique({
+      where: { contestId_userId: { contestId, userId: actor.id } },
+      select: { id: true, status: true, registeredAt: true, reviewedAt: true, rejectionReason: true },
+    }),
+    prisma.codingContestParticipant.findUnique({
+      where: { contestId_userId: { contestId, userId: actor.id } },
+      select: { startedAt: true },
+    }),
+    prisma.studentProfile.findUnique({
+      where: { userId: actor.id },
+      select: { branch: true, batch: true, graduationYear: true },
+    }),
+    contest.maxParticipants
+      ? prisma.codingRegistration.count({ where: { contestId, status: 'APPROVED' } })
+      : Promise.resolve(0),
+  ]);
+  const now = new Date();
+  const eligibility = codingRegistrationService.evaluateContestEligibility(contest, profile);
+  const availability = registrationAvailability(contest, registration, eligibility, approvedRegistrationCount, now);
+  const scheduledStartPassed = contest.startsAt && contest.startsAt <= now;
+
+  return {
+    id: contest.id,
+    title: contest.title,
+    description: contest.description,
+    instructions: contest.instructions,
+    organizerName: contest.creator?.name || null,
+    status: contest.status,
+    lifecycleStatus: contestLifecycleStatus(contest, now),
+    startsAt: contest.startsAt,
+    endsAt: contest.endsAt,
+    durationMinutes: contest.durationMinutes,
+    allowedLanguages: filterSupportedLanguages(contest.allowedLanguages),
+    registrationDeadline: contest.registrationDeadline,
+    registrationApprovalMode: contest.registrationApprovalMode || (contest.requiresApproval ? 'MANUAL' : 'AUTOMATIC'),
+    registration: registration ? {
+      status: registration.status,
+      registeredAt: registration.registeredAt,
+      reviewedAt: registration.reviewedAt,
+      rejectionReason: registration.rejectionReason,
+    } : null,
+    registrationAvailable: availability.available,
+    registrationAvailabilityMessage: availability.message,
+    canCancelRegistration: Boolean(
+      registration
+      && registration.status !== 'CANCELLED'
+      && contestLifecycleStatus(contest, now) !== 'COMPLETED'
+      && !scheduledStartPassed
+      && !participant?.startedAt,
+    ),
+    eligible: eligibility.eligible,
+    eligibilityMessage: eligibility.message,
+    eligibilityRequirements: {
+      branches: contest.eligibleBranches,
+      batches: contest.eligibleBatches,
+      graduationYears: contest.eligibleYears,
+    },
+    problemCount: contest._count.problems,
+    maxAttempts: contest.maxAttempts,
+    maxParticipants: contest.maxParticipants,
+    rulesVersion: contest.rulesVersion,
+    resultsReleased: contest.resultsReleased,
+  };
+}
+
+async function getContestWithAccess(db, contestId, actorInput, { requireEditable = false, allowStudentRead = false, includeStudentProblems = false } = {}) {
   const actor = normalizeActor(actorInput);
   uuidSchema.parse(contestId);
+  if (!['ADMIN', 'FACULTY', 'STUDENT'].includes(actor.role)) throw httpError(403, 'Access denied.');
+  if (actor.role === 'STUDENT' && (!actor.id || !allowStudentRead)) throw httpError(404, 'Coding contest not found.');
 
-  const contest = await db.codingContest.findUnique({
-    where: { id: contestId },
+  const where = actor.role === 'STUDENT'
+    ? { AND: [{ id: contestId }, codingSecurityService.studentContestAccessWhere(actor.id)] }
+    : { id: contestId };
+  const query = {
+    where,
     include: {
       creator: { select: { id: true, name: true, email: true, role: true } },
       assignment: { select: { id: true, facultyId: true, status: true, title: true } },
       problems: {
+        ...(actor.role === 'STUDENT' && !includeStudentProblems ? { where: { id: { in: [] } } } : {}),
         orderBy: { position: 'asc' },
         include: {
           testCases: {
+            ...(actor.role === 'STUDENT' ? { where: { isSample: true } } : {}),
             orderBy: { position: 'asc' },
           },
         },
@@ -122,11 +380,18 @@ async function getContestWithAccess(db, contestId, actorInput, { requireEditable
         },
       },
     },
-  });
+  };
+  const contest = actor.role === 'STUDENT'
+    ? await db.codingContest.findFirst(query)
+    : await db.codingContest.findUnique(query);
 
   if (!contest) throw httpError(404, 'Coding contest not found.');
 
   if (actor.role === 'ADMIN') {
+    return contest;
+  }
+
+  if (actor.role === 'STUDENT') {
     return contest;
   }
 
@@ -218,6 +483,9 @@ async function createContest(actorInput, payload) {
 
 async function listContests(actorInput, filters = {}) {
   const actor = normalizeActor(actorInput);
+  if (!['ADMIN', 'FACULTY', 'STUDENT'].includes(actor.role)) throw httpError(403, 'Access denied.');
+  if (actor.role === 'STUDENT') return listStudentContests(actor, filters);
+
   const page = Math.max(Number(filters.page || 1), 1);
   const limit = Math.min(Math.max(Number(filters.limit || 20), 1), 100);
   const search = String(filters.search || '').trim();
@@ -229,15 +497,12 @@ async function listContests(actorInput, filters = {}) {
       { creatorId: actor.id },
       { assignment: { facultyId: actor.id } },
     ];
-  } else if (actor.role === 'STUDENT') {
-    where.status = 'PUBLISHED';
   }
 
-  if (status) where.status = status;
+  if (status && actor.role !== 'STUDENT') where.status = status;
   if (search) {
     where.title = { contains: search, mode: 'insensitive' };
   }
-
   const [items, total] = await Promise.all([
     prisma.codingContest.findMany({
       where,
@@ -266,20 +531,40 @@ async function listContests(actorInput, filters = {}) {
 
 async function getContest(actorInput, contestId) {
   const actor = normalizeActor(actorInput);
-  const contest = await getContestWithAccess(prisma, contestId, actor);
+  if (actor.role === 'STUDENT') return getStudentContestDetails(actor, contestId);
 
-  // If student access, filter out non-sample test case outputs and hidden details
-  if (actor.role === 'STUDENT') {
-    return {
-      ...contest,
-      problems: (contest.problems || []).map((problem) => ({
-        ...problem,
-        testCases: (problem.testCases || []).filter((tc) => tc.isSample).map(({ expectedOutput, ...tc }) => tc),
-      })),
-    };
-  }
+  const contest = await getContestWithAccess(prisma, contestId, actor, { allowStudentRead: actor.role === 'STUDENT' });
+
+  if (actor.role === 'FACULTY') return redactFacultyEvaluationData(contest);
 
   return contest;
+}
+
+function redactFacultyTestCase(testCase) {
+  if (testCase.isSample) return redactFacultyEvaluationData(testCase);
+  const redacted = { ...testCase };
+  for (const field of ['input', 'expectedOutput', 'weight', 'groupName', 'solution', 'referenceSolution', 'editorial']) {
+    delete redacted[field];
+  }
+  return redactFacultyEvaluationData(redacted);
+}
+
+function redactFacultyEvaluationData(value) {
+  if (Array.isArray(value)) return value.map(redactFacultyEvaluationData);
+  if (!value || typeof value !== 'object') return value;
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) return value;
+
+  const redacted = {};
+  for (const [key, item] of Object.entries(value)) {
+    if (['referenceSolution', 'referenceLanguage', 'editorial', 'solution', 'judgeData', 'checker'].includes(key)) continue;
+    if (key === 'testCases' && Array.isArray(item)) {
+      redacted.testCases = item.map(redactFacultyTestCase);
+    } else {
+      redacted[key] = redactFacultyEvaluationData(item);
+    }
+  }
+  return redacted;
 }
 
 async function updateContest(actorInput, contestId, payload) {
@@ -301,7 +586,7 @@ async function updateContest(actorInput, contestId, payload) {
     });
 
     await audit(tx, actor, 'CODING_CONTEST', contestId, 'UPDATE', validated);
-    return updated;
+    return actor.role === 'FACULTY' ? redactFacultyEvaluationData(updated) : updated;
   }, { isolationLevel: 'Serializable' });
 }
 
@@ -376,7 +661,7 @@ async function addProblem(actorInput, contestId, payload) {
     });
 
     await audit(tx, actor, 'CODING_PROBLEM', problem.id, 'CREATE', { contestId, title: problem.title });
-    return problem;
+    return actor.role === 'FACULTY' ? redactFacultyEvaluationData(problem) : problem;
   }, { isolationLevel: 'Serializable' });
 }
 
@@ -400,7 +685,7 @@ async function updateProblem(actorInput, contestId, problemId, payload) {
     });
 
     await audit(tx, actor, 'CODING_PROBLEM', problemId, 'UPDATE', validated);
-    return updated;
+    return actor.role === 'FACULTY' ? redactFacultyEvaluationData(updated) : updated;
   }, { isolationLevel: 'Serializable' });
 }
 
@@ -456,7 +741,7 @@ async function addTestCase(actorInput, contestId, problemId, payload) {
       },
     });
 
-    return testCase;
+    return actor.role === 'FACULTY' ? redactFacultyTestCase(testCase) : testCase;
   }, { isolationLevel: 'Serializable' });
 }
 
@@ -479,7 +764,7 @@ async function updateTestCase(actorInput, contestId, problemId, testCaseId, payl
       data: validated,
     });
 
-    return updated;
+    return actor.role === 'FACULTY' ? redactFacultyTestCase(updated) : updated;
   }, { isolationLevel: 'Serializable' });
 }
 
@@ -524,7 +809,29 @@ async function addQuestionsFromBank(actorInput, contestId, payload) {
     }
 
     const questions = await tx.codingQuestion.findMany({
-      where: { id: { in: validated.questionIds }, status: { in: ['READY', 'PUBLISHED'] }, ...(actor.role === 'ADMIN' ? {} : { OR: [{ createdById: null }, { createdById: actor.id }] }) },
+      where: {
+        id: { in: validated.questionIds },
+        status: { in: ['READY', 'PUBLISHED'] },
+        reviewStatus: 'APPROVED',
+        rightsReviewStatus: 'APPROVED',
+        validationStatus: { in: ['PASSED', 'VALIDATED'] },
+        AND: [
+          ...(actor.role === 'ADMIN'
+            ? [{ OR: [{ questionOrigin: 'MANUAL' }, { status: 'PUBLISHED' }] }]
+            : [{
+              OR: [
+                {
+                  createdById: actor.id,
+                  status: { in: ['READY', 'PUBLISHED'] },
+                },
+                {
+                  createdBy: { is: { role: 'ADMIN' } },
+                  status: 'PUBLISHED',
+                },
+              ],
+            }]),
+        ],
+      },
       include: {
         tags: { include: { tag: { select: { id: true, name: true, slug: true } } } },
         testCases: { orderBy: { position: 'asc' } },
@@ -536,6 +843,12 @@ async function addQuestionsFromBank(actorInput, contestId, payload) {
     }
     const orderedQuestions = validated.questionIds.map((qid) => questions.find((q) => q.id === qid)).filter(Boolean);
     if (orderedQuestions.length !== validated.questionIds.length) throw httpError(409, 'Duplicate question selections are not allowed.');
+    if (orderedQuestions.some((question) => (
+      !question.testCases?.some((testCase) => testCase.isSample)
+      || !question.testCases?.some((testCase) => !testCase.isSample)
+    ))) {
+      throw httpError(409, 'Every selected question must have at least one sample and one hidden test case.');
+    }
 
     const existingLinks = await tx.codingProblem.findMany({
       where: {
@@ -558,6 +871,10 @@ async function addQuestionsFromBank(actorInput, contestId, payload) {
 
     const createdProblems = [];
     for (const question of orderedQuestions) {
+      const questionLanguages = filterSupportedLanguages(question.supportedLanguages);
+      if (!questionLanguages.length) {
+        throw httpError(409, `Coding question "${question.title}" has no supported languages and cannot be attached.`);
+      }
       const problem = await tx.codingProblem.create({
         data: {
           contestId,
@@ -569,7 +886,7 @@ async function addQuestionsFromBank(actorInput, contestId, payload) {
           constraints: question.constraints || null,
           difficulty: question.difficulty,
           marks: validated.marksOverride !== undefined ? validated.marksOverride : 10,
-          languages: question.supportedLanguages,
+          languages: questionLanguages,
           examples: [],
           topics: question.tags.map((link) => link.tag.name),
           timeLimitMs: question.timeLimitMs,
@@ -586,7 +903,7 @@ async function addQuestionsFromBank(actorInput, contestId, payload) {
             constraints: question.constraints,
             timeLimitMs: question.timeLimitMs,
             memoryLimitKb: question.memoryLimitKb,
-            supportedLanguages: question.supportedLanguages,
+            supportedLanguages: questionLanguages,
             comparisonMode: question.comparisonMode,
           },
           testCases: {
@@ -613,7 +930,13 @@ async function addQuestionsFromBank(actorInput, contestId, payload) {
       createdProblems.push(problem);
     }
 
-    return createdProblems;
+    if (actor.role === 'ADMIN') return createdProblems;
+    return createdProblems.map((problem) => ({
+      ...problem,
+      testCases: (problem.testCases || [])
+        .filter((testCase) => testCase.isSample)
+        .map(redactFacultyTestCase),
+    }));
   }, { isolationLevel: 'Serializable' });
 }
 
@@ -748,10 +1071,12 @@ async function releaseResults(actorInput, contestId, release = true) {
 
 async function getContestResultSummary(actorInput, contestId) {
   const actor = normalizeActor(actorInput);
-  const contest = await getContestWithAccess(prisma, contestId, actor);
+  const contest = await getContestWithAccess(prisma, contestId, actor, { allowStudentRead: actor.role === 'STUDENT' });
 
-  if (actor.role === 'STUDENT' && !contest.resultsReleased) {
-    throw httpError(403, 'Contest results have not been released yet.');
+  if (actor.role === 'STUDENT') {
+    const participant = await prisma.codingContestParticipant.findUnique({ where: { contestId_userId: { contestId, userId: actor.id } }, select: { id: true } });
+    if (!participant) throw httpError(403, 'An authorized contest participation is required to view results.');
+    if (!contest.resultsReleased) throw httpError(403, 'Contest results have not been released yet.');
   }
 
   const [participants, submissions, problemAggregates] = await Promise.all([
@@ -796,7 +1121,7 @@ async function getContestResultSummary(actorInput, contestId) {
       resultsReleased: contest.resultsReleased,
       resultsReleasedAt: contest.resultsReleasedAt,
       durationMinutes: contest.durationMinutes,
-      totalProblems: contest.problems.length,
+      totalProblems: problemAggregates.length,
     },
     metrics: {
       totalParticipants: participants.length,
@@ -832,7 +1157,9 @@ async function getContestResultSummary(actorInput, contestId) {
 
 async function getStudentSubmissions(actorInput, contestId) {
   const actor = normalizeActor(actorInput);
+  if (actor.role !== 'STUDENT') throw httpError(403, 'Only students can view their contest submissions.');
   uuidSchema.parse(contestId);
+  await getContestWithAccess(prisma, contestId, actor, { allowStudentRead: true });
   return prisma.codingContestSubmission.findMany({
     where: { contestId, userId: actor.id },
     orderBy: { createdAt: 'desc' },

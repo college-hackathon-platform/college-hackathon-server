@@ -51,7 +51,7 @@ async function listStudentActivities(actor) {
       include: { enrollments: { where: { userId: actor.id }, select: { id: true, status: true, source: true, enrolledAt: true } }, _count: { select: { questions: true } } },
     }),
     prisma.codingContest.findMany({
-      where: { status: 'PUBLISHED', OR: [{ visibility: 'PUBLIC' }, { registrations: { some: { userId: actor.id } } }] },
+      where: { status: 'PUBLISHED', visibility: 'PUBLIC' },
       orderBy: [{ startsAt: 'asc' }, { createdAt: 'desc' }], take: 100,
       include: { registrations: { where: { userId: actor.id }, select: { id: true, status: true, registeredAt: true, rejectionReason: true } }, _count: { select: { problems: true } } },
     }),

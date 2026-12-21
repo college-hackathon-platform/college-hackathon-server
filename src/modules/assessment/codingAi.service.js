@@ -1,5 +1,6 @@
 const prisma = require('../../config/database');
 const { httpError } = require('./assessment.access');
+const { SUPPORTED_LANGUAGES } = require('./codingLanguages');
 
 function actorId(actor) { if (!actor || !['ADMIN', 'FACULTY'].includes(actor.role)) throw httpError(403, 'AI coding review access denied.'); return actor; }
 
@@ -44,12 +45,17 @@ async function saveApprovedCodingCandidate(actor, batchId, candidateId) {
     const content = candidate.content || {}; const answerData = candidate.answerData || {};
     const tests = Array.isArray(content.testCases) ? content.testCases : Array.isArray(answerData.testCases) ? answerData.testCases : [];
     if (tests.length < 2 || !tests.some((tc) => tc.isSample) || !tests.some((tc) => !tc.isSample)) throw httpError(422, 'Add at least one sample and one hidden test case before saving this AI coding candidate.');
+    const candidateLanguages = Array.isArray(content.supportedLanguages) ? content.supportedLanguages : [];
+    if (candidateLanguages.some((language) => !SUPPORTED_LANGUAGES.includes(language))) throw httpError(422, 'The AI candidate contains unsupported programming languages and cannot be saved.');
+    const supportedLanguages = candidateLanguages.length ? candidateLanguages : [...SUPPORTED_LANGUAGES];
+    const referenceLanguage = String(answerData.referenceLanguage || '');
+    if (referenceLanguage && !SUPPORTED_LANGUAGES.includes(referenceLanguage)) throw httpError(422, 'The AI candidate reference solution language is not supported.');
     const title = String(content.title || candidate.title || '').trim();
     if (title.length < 3) throw httpError(422, 'A coding question title is required.');
     const slug = String(content.slug || `${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}-${String(candidateId).slice(0, 8)}`).slice(0, 200);
     const existing = await tx.codingQuestion.findUnique({ where: { slug }, select: { id: true } });
     if (existing) throw httpError(409, 'A question with this slug already exists.');
-    const question = await tx.codingQuestion.create({ data: { slug, title, difficulty: candidate.difficulty || content.difficulty || 'MEDIUM', statement: String(content.statement || content.prompt || '').trim(), inputFormat: String(content.inputFormat || ''), outputFormat: String(content.outputFormat || ''), constraints: String(content.constraints || ''), timeLimitMs: Number(content.timeLimitMs || 2000), memoryLimitKb: Number(content.memoryLimitKb || 262144), supportedLanguages: Array.isArray(content.supportedLanguages) && content.supportedLanguages.length ? content.supportedLanguages : ['javascript', 'python', 'cpp', 'java'], comparisonMode: content.comparisonMode || 'TRIMMED', status: 'READY', validatedAt: new Date(), createdById: actor.id, authorName: 'AI Question Studio', attribution: 'Generated with AI and approved through the AI Question Studio review workflow.', testCases: { create: tests.map((tc, idx) => ({ position: idx + 1, input: String(tc.input ?? ''), expectedOutput: String(tc.expectedOutput ?? ''), isSample: Boolean(tc.isSample), weight: Number(tc.weight || 1) })) } }, select: { id: true, title: true, status: true } });
+    const question = await tx.codingQuestion.create({ data: { slug, title, difficulty: candidate.difficulty || content.difficulty || 'MEDIUM', statement: String(content.statement || content.prompt || '').trim(), inputFormat: String(content.inputFormat || ''), outputFormat: String(content.outputFormat || ''), constraints: String(content.constraints || ''), timeLimitMs: Number(content.timeLimitMs || 2000), memoryLimitKb: Number(content.memoryLimitKb || 262144), supportedLanguages, referenceLanguage: referenceLanguage || undefined, comparisonMode: content.comparisonMode || 'TRIMMED', status: 'READY', validatedAt: new Date(), createdById: actor.id, authorName: 'AI Question Studio', attribution: 'Generated with AI and approved through the AI Question Studio review workflow.', testCases: { create: tests.map((tc, idx) => ({ position: idx + 1, input: String(tc.input ?? ''), expectedOutput: String(tc.expectedOutput ?? ''), isSample: Boolean(tc.isSample), weight: Number(tc.weight || 1) })) } }, select: { id: true, title: true, status: true } });
     await tx.codingQuestionVersion.create({ data: { questionId: question.id, version: 1, snapshot: { ...content, title, statement: String(content.statement || content.prompt || '') }, status: 'READY', validatedAt: new Date() } });
     const updated = await tx.aIGeneratedQuestion.updateMany({ where: { id: candidateId, reviewStatus: 'APPROVED', validationStatus: 'VALID', savedCodingQuestionId: null }, data: { savedCodingQuestionId: question.id, savedAt: new Date() } });
     if (updated.count !== 1) throw httpError(409, 'This candidate changed while it was being saved. Retry.');
