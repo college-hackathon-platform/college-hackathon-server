@@ -82,9 +82,11 @@ async function getAdmin(req, res, next) {
 
 async function statistics(req, res, next) {
   try {
-    const statisticsValue = await registrationService.getAdminStatistics();
+    const eventId = req.query.eventId ? registrationIdSchema.parse(req.query.eventId) : undefined;
+    const statisticsValue = await registrationService.getAdminStatistics(eventId);
     return res.status(200).json({ success: true, message: 'Registration statistics retrieved successfully.', data: { statistics: statisticsValue } });
   } catch (error) {
+    if (error?.name === 'ZodError') return zodError(res, error, 'Invalid event ID.');
     return next(error);
   }
 }

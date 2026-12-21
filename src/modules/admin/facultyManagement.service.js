@@ -7,6 +7,13 @@ function httpError(statusCode, message) {
   return error;
 }
 
+const CREATION_ASSIGNMENT_SELECT = {
+  id: true, moduleType: true, title: true, status: true, deadline: true,
+  createdAt: true, updatedAt: true, respondedAt: true, submittedAt: true, reviewedAt: true,
+  targetAssessment: { select: { id: true, title: true, status: true } },
+  targetContest: { select: { id: true, title: true, status: true } },
+};
+
 async function listFaculty({ page, limit, search, status, sortBy, sortOrder }) {
   const where = { role: 'FACULTY' };
   if (status) where.status = status;
@@ -25,6 +32,10 @@ async function listFaculty({ page, limit, search, status, sortBy, sortOrder }) {
         facultyAssignments: {
           select: { id: true, assignedAt: true, event: { select: { id: true, title: true, slug: true, status: true } } },
         },
+        creationAssignments: {
+          select: CREATION_ASSIGNMENT_SELECT,
+          orderBy: { updatedAt: 'desc' },
+        },
       },
       orderBy: { [sortBy]: sortOrder },
       skip: (page - 1) * limit,
@@ -36,7 +47,12 @@ async function listFaculty({ page, limit, search, status, sortBy, sortOrder }) {
   return {
     faculty: faculty.map((member) => ({
       ...member,
+      // assignmentCount historically counted only event assignments; keep it
+      // as the event count and expose creation counts separately so the
+      // Faculty Management list reflects every assignment type.
       assignmentCount: member.facultyAssignments.length,
+      creationAssignmentCount: member.creationAssignments.length,
+      pendingCreationAssignmentCount: member.creationAssignments.filter((item) => item.status === 'PENDING').length,
     })),
     pagination: { page, limit, total, totalPages: Math.ceil(total / limit) },
   };
@@ -50,10 +66,23 @@ async function getFaculty(facultyId) {
       facultyAssignments: {
         select: { id: true, assignedAt: true, event: { select: { id: true, title: true, slug: true, status: true, startDate: true, endDate: true } } },
       },
+      creationAssignments: {
+        select: {
+          ...CREATION_ASSIGNMENT_SELECT,
+          description: true, instructions: true, expectedQuestionTypes: true,
+          responseNote: true, reviewNote: true,
+        },
+        orderBy: { updatedAt: 'desc' },
+      },
     },
   });
   if (!faculty || faculty.role !== 'FACULTY') throw httpError(404, 'Faculty member not found.');
-  return { ...faculty, assignmentCount: faculty.facultyAssignments.length };
+  return {
+    ...faculty,
+    assignmentCount: faculty.facultyAssignments.length,
+    creationAssignmentCount: faculty.creationAssignments.length,
+    pendingCreationAssignmentCount: faculty.creationAssignments.filter((item) => item.status === 'PENDING').length,
+  };
 }
 
 async function assignFaculty(eventId, facultyId, assignedById) {

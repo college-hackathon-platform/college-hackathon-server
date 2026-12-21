@@ -145,10 +145,16 @@ async function deliverInvitation(invitation, event, secret) {
         data: { emailDeliveryStatus: 'SENT', emailDeliveryError: null, emailedAt: new Date() },
       });
     } catch (error) {
-      const category = error?.code ? `SMTP error (${error.code})` : 'Email delivery failed';
+      const parts = [];
+      if (error?.code) parts.push(`code=${error.code}`);
+      if (error?.responseCode) parts.push(`smtp=${error.responseCode}`);
+      if (error?.response) parts.push(error.response);
+      else if (error?.message) parts.push(error.message);
+      const detail = parts.join(' | ') || 'Email delivery failed';
+      console.error('[mail] delivery failed:', detail);
       await prisma.eventEvaluatorInvitation.update({
         where: { id: invitation.id },
-        data: { emailDeliveryStatus: 'FAILED', emailDeliveryError: category.slice(0, 500) },
+        data: { emailDeliveryStatus: 'FAILED', emailDeliveryError: detail.slice(0, 500) },
       });
     }
   }

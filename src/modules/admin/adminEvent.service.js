@@ -15,6 +15,7 @@ const EVENT_SELECT = {
   registrationEndDate: true,
   venue: true,
   registrationCapacity: true,
+  registrationApprovalMode: true,
   minTeamSize: true,
   maxTeamSize: true,
   eligibility: true,
