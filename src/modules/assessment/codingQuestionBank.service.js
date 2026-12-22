@@ -208,7 +208,9 @@ async function listQuestions(actor, filters = {}) {
   const where = {};
 
   const availableForContest = filters.availableForContest === 'true' || filters.availableForContest === true;
-  if (filters.status) where.status = String(filters.status);
+  if (filters.status) {
+    where.status = z.enum(['DRAFT', 'READY', 'PUBLISHED', 'ARCHIVED']).parse(String(filters.status));
+  }
   if (availableForContest) {
     where.AND = [
       ...(where.AND || []),
@@ -228,7 +230,7 @@ async function listQuestions(actor, filters = {}) {
     where.questionOrigin = 'IMPORTED';
     where.originalRating = null;
   } else if (filters.difficulty) {
-    where.difficulty = String(filters.difficulty);
+    where.difficulty = z.enum(['EASY', 'MEDIUM', 'HARD', 'UNRATED']).parse(String(filters.difficulty));
   }
   if (filters.origin) where.questionOrigin = z.enum(['MANUAL', 'IMPORTED']).parse(String(filters.origin));
   if (filters.reviewStatus) {
@@ -270,8 +272,11 @@ async function listQuestions(actor, filters = {}) {
     const visibility = facultyQuestionVisibility(actor, { contestEligible: availableForContest });
     where.AND = [...(where.AND || []), visibility];
   }
-  if (filters.sourceKind === 'AI') where.aiGeneratedFrom = { isNot: null };
-  if (filters.sourceKind === 'MANUAL') where.aiGeneratedFrom = { is: null };
+  if (filters.sourceKind) {
+    const sourceKind = z.enum(['AI', 'MANUAL']).parse(String(filters.sourceKind));
+    if (sourceKind === 'AI') where.aiGeneratedFrom = { isNot: null };
+    if (sourceKind === 'MANUAL') where.aiGeneratedFrom = { is: null };
+  }
 
   if (search) {
     where.AND = [...(where.AND || []), {

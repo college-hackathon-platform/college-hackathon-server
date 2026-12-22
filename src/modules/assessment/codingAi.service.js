@@ -55,7 +55,58 @@ async function saveApprovedCodingCandidate(actor, batchId, candidateId) {
     const slug = String(content.slug || `${title.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '')}-${String(candidateId).slice(0, 8)}`).slice(0, 200);
     const existing = await tx.codingQuestion.findUnique({ where: { slug }, select: { id: true } });
     if (existing) throw httpError(409, 'A question with this slug already exists.');
-    const question = await tx.codingQuestion.create({ data: { slug, title, difficulty: candidate.difficulty || content.difficulty || 'MEDIUM', statement: String(content.statement || content.prompt || '').trim(), inputFormat: String(content.inputFormat || ''), outputFormat: String(content.outputFormat || ''), constraints: String(content.constraints || ''), timeLimitMs: Number(content.timeLimitMs || 2000), memoryLimitKb: Number(content.memoryLimitKb || 262144), supportedLanguages, referenceLanguage: referenceLanguage || undefined, comparisonMode: content.comparisonMode || 'TRIMMED', status: 'READY', validatedAt: new Date(), createdById: actor.id, authorName: 'AI Question Studio', attribution: 'Generated with AI and approved through the AI Question Studio review workflow.', testCases: { create: tests.map((tc, idx) => ({ position: idx + 1, input: String(tc.input ?? ''), expectedOutput: String(tc.expectedOutput ?? ''), isSample: Boolean(tc.isSample), weight: Number(tc.weight || 1) })) } }, select: { id: true, title: true, status: true } });
+    const rawTags = Array.isArray(candidate.tags)
+      ? candidate.tags
+      : Array.isArray(content.tags)
+        ? content.tags
+        : [];
+    const tagNames = [...new Set(rawTags.map((t) => String(t || '').trim()).filter((t) => t.length > 0 && t.length <= 80))];
+    const tagRecords = [];
+    for (const name of tagNames) {
+      const tagSlug = name.toLowerCase().replace(/\s+/g, '-').replace(/[^a-z0-9-]/g, '');
+      if (!tagSlug) continue;
+      const tag = await tx.codingQuestionTag.upsert({
+        where: { slug: tagSlug },
+        create: { name, slug: tagSlug },
+        update: {},
+        select: { id: true },
+      });
+      tagRecords.push(tag);
+    }
+    const hints = Array.isArray(content.hints) ? content.hints.map((h) => String(h)).filter(Boolean) : [];
+    const editorial = content.editorial || answerData.editorial || undefined;
+    const referenceSolution = answerData.referenceSolution || content.referenceSolution || undefined;
+    const question = await tx.codingQuestion.create({
+      data: {
+        slug,
+        title,
+        difficulty: candidate.difficulty || content.difficulty || 'MEDIUM',
+        statement: String(content.statement || content.prompt || '').trim(),
+        inputFormat: String(content.inputFormat || ''),
+        outputFormat: String(content.outputFormat || ''),
+        constraints: String(content.constraints || ''),
+        hints,
+        editorial: editorial ? String(editorial) : undefined,
+        referenceSolution: referenceSolution ? String(referenceSolution) : undefined,
+        timeLimitMs: Number(content.timeLimitMs || 2000),
+        memoryLimitKb: Number(content.memoryLimitKb || 262144),
+        supportedLanguages,
+        referenceLanguage: referenceLanguage || undefined,
+        comparisonMode: content.comparisonMode || 'TRIMMED',
+        questionOrigin: 'MANUAL',
+        status: 'READY',
+        reviewStatus: 'APPROVED',
+        rightsReviewStatus: 'APPROVED',
+        validationStatus: 'PASSED',
+        validatedAt: new Date(),
+        createdById: actor.id,
+        authorName: 'AI Question Studio',
+        attribution: 'Generated with AI and approved through the AI Question Studio review workflow.',
+        ...(tagRecords.length ? { tags: { create: tagRecords.map((t) => ({ tagId: t.id })) } } : {}),
+        testCases: { create: tests.map((tc, idx) => ({ position: idx + 1, input: String(tc.input ?? ''), expectedOutput: String(tc.expectedOutput ?? ''), isSample: Boolean(tc.isSample), weight: Number(tc.weight || 1) })) },
+      },
+      select: { id: true, title: true, status: true },
+    });
     await tx.codingQuestionVersion.create({ data: { questionId: question.id, version: 1, snapshot: { ...content, title, statement: String(content.statement || content.prompt || '') }, status: 'READY', validatedAt: new Date() } });
     const updated = await tx.aIGeneratedQuestion.updateMany({ where: { id: candidateId, reviewStatus: 'APPROVED', validationStatus: 'VALID', savedCodingQuestionId: null }, data: { savedCodingQuestionId: question.id, savedAt: new Date() } });
     if (updated.count !== 1) throw httpError(409, 'This candidate changed while it was being saved. Retry.');

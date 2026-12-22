@@ -38,13 +38,9 @@
     "mammoth": "^1.13.0",
     "multer": "^2.5.0",
     "nodemailer": "^10.6.1",
-<<<<<<< HEAD
-    "pdfkit": "^0.21.0",
-=======
     "pdf-parse": "^2.4.5",
     "pdfkit": "^0.21.0",
     "xlsx": "^0.18.5",
->>>>>>> fa6bae2135b0e4b033fe24bdbd1c470a1e8ccc55
     "zod": "^4.6.7"
   },
   "devDependencies": {

@@ -9,8 +9,6 @@ const facultyController = require('./facultyManagement.controller');
 const evaluatorController = require('./evaluatorManagement.controller');
 const platformSettingsController = require('./platformSettings.controller');
 const analyticsController = require('./analytics/analytics.controller');
-<<<<<<< HEAD
-=======
 const assessmentAnalyticsController = require('./assessmentAnalytics.controller');
 const activityAnalyticsController = require('../assessment/activityAnalytics.controller');
 const assessmentController = require('../assessment/assessment.controller');
@@ -25,7 +23,6 @@ const codingRegistrationController = require('../assessment/codingRegistration.c
 const codingSubmissionController = require('../assessment/codingSubmission.controller');
 const codingSecurityController = require('../assessment/codingSecurity.controller');
 const multer = require('multer');
->>>>>>> fa6bae2135b0e4b033fe24bdbd1c470a1e8ccc55
 const rateLimit = require('express-rate-limit');
 
 const upload = multer({
@@ -154,13 +151,10 @@ router.get('/settings', platformSettingsController.getSettings);
 router.patch('/settings', platformSettingsController.updateSettings);
 router.get('/analytics/metadata', analyticsController.getMetadata);
 router.get('/analytics/overview', analyticsController.getOverview);
-<<<<<<< HEAD
-=======
 router.get('/assessment-analytics/overview', assessmentAnalyticsController.getOverview);
 router.get('/item-analytics/items', activityAnalyticsController.listAnalyticsItems);
 router.get('/item-analytics/assessments/:assessmentId', activityAnalyticsController.getAssessment);
 router.get('/item-analytics/coding-contests/:contestId', activityAnalyticsController.getContest);
->>>>>>> fa6bae2135b0e4b033fe24bdbd1c470a1e8ccc55
 router.get('/analytics/users', analyticsController.getUsers);
 router.get('/analytics/events', analyticsController.getEvents);
 router.get('/analytics/teams-registrations', analyticsController.getTeamsRegistrations);

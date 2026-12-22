@@ -75,11 +75,13 @@ async function login(req, res, next) {
     }
 
     const statusCode = error && Number.isInteger(error.statusCode) ? error.statusCode : 500;
-    const message = error && error.message ? error.message : 'Authentication failed.';
+    if (statusCode >= 500) {
+      return next(error);
+    }
 
     return res.status(statusCode).json({
       success: false,
-      message,
+      message: error.message || 'Authentication failed.',
     });
   }
 }
@@ -109,11 +111,13 @@ async function refresh(req, res, next) {
     }
 
     const statusCode = error && Number.isInteger(error.statusCode) ? error.statusCode : 500;
-    const message = error && error.message ? error.message : 'Failed to refresh session.';
+    if (statusCode >= 500) {
+      return next(error);
+    }
 
     return res.status(statusCode).json({
       success: false,
-      message,
+      message: error.message || 'Failed to refresh session.',
     });
   }
 }

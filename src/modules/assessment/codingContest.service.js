@@ -835,6 +835,7 @@ async function addQuestionsFromBank(actorInput, contestId, payload) {
       include: {
         tags: { include: { tag: { select: { id: true, name: true, slug: true } } } },
         testCases: { orderBy: { position: 'asc' } },
+        versions: { orderBy: { version: 'desc' }, select: { id: true, version: true } },
       },
     });
 
@@ -875,6 +876,9 @@ async function addQuestionsFromBank(actorInput, contestId, payload) {
       if (!questionLanguages.length) {
         throw httpError(409, `Coding question "${question.title}" has no supported languages and cannot be attached.`);
       }
+      const currentVersionRecord = (question.versions || []).find((v) => v.version === question.currentVersion)
+        || (question.versions || [])[0]
+        || null;
       const problem = await tx.codingProblem.create({
         data: {
           contestId,
@@ -893,7 +897,7 @@ async function addQuestionsFromBank(actorInput, contestId, payload) {
           memoryLimitKb: question.memoryLimitKb,
           comparisonMode: question.comparisonMode,
           codingQuestionId: question.id,
-          codingQuestionVersionId: null,
+          codingQuestionVersionId: currentVersionRecord?.id || null,
           snapshot: {
             title: question.title,
             difficulty: question.difficulty,
@@ -905,6 +909,7 @@ async function addQuestionsFromBank(actorInput, contestId, payload) {
             memoryLimitKb: question.memoryLimitKb,
             supportedLanguages: questionLanguages,
             comparisonMode: question.comparisonMode,
+            version: currentVersionRecord?.version ?? question.currentVersion ?? 1,
           },
           testCases: {
             create: question.testCases.map((tc, idx) => ({
@@ -919,6 +924,11 @@ async function addQuestionsFromBank(actorInput, contestId, payload) {
         include: {
           testCases: { orderBy: { position: 'asc' } },
         },
+      });
+
+      await tx.codingQuestion.update({
+        where: { id: question.id },
+        data: { usageCount: { increment: 1 } },
       });
 
       await audit(tx, actor, 'CODING_PROBLEM', problem.id, 'ATTACH_FROM_BANK', {
